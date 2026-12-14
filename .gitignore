@@ -1,1 +1,5 @@
 .DS_Store
+.admin-journal.local.json
+.env*
+.vercel
+.data/

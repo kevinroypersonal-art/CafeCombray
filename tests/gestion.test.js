@@ -1,0 +1,107 @@
+"use strict";
+// Ventes et marges : calculs, synchronisation SumUp (faux SumUp, données en local) et appels à Supabase (REST simulé).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const S = require("../sales-model.js");
+
+test("agrégation des encaissements à l'heure de Paris, remboursements déduits", () => {
+  const days = S.paymentDays([
+    { ts: Date.parse("2026-12-14T22:30:00Z"), amount: 10, refunded: 0, status: "SUCCESSFUL", type: "POS" }, // 23 h 30 à Paris
+    { ts: Date.parse("2026-12-14T23:10:00Z"), amount: 5, refunded: 2, status: "SUCCESSFUL", type: "CASH" },  // 0 h 10 le 15
+    { ts: Date.parse("2026-12-14T10:00:00Z"), amount: 99, refunded: 0, status: "FAILED", type: "POS" },
+  ]);
+  assert.deepEqual(days["2026-12-14"], { ca: 1000, refunds: 0, tickets: 1, hours: { 23: [1000, 1] }, types: { POS: 1000 } });
+  assert.deepEqual(days["2026-12-15"], { ca: 300, refunds: 200, tickets: 1, hours: { 0: [300, 1] }, types: { CASH: 300 } });
+});
+
+test("coût par recette, marge et coût matière", () => {
+  const margins = S.validateMargins({
+    vat: 10,
+    ingredients: [{ id: "cafe", name: "Café", packQty: 1000, packUnit: "g", packPrice: 24 }, { id: "lait", name: "Lait", packQty: 1000, packUnit: "ml", packPrice: 1.1 }],
+    products: { latte: { name: "Latte", recipe: [{ ing: "cafe", qty: 18 }, { ing: "lait", qty: 200 }] }, mocha: { name: "Mocha", cost: "1,10" } },
+  });
+  assert.ok(margins.ok, margins.errors.join());
+  const m = margins.margins;
+  assert.equal(Math.round(S.costOf(m.products.latte, m.ingredients) * 1000), 652); // 0,432 + 0,22
+  const rows = S.marginRows([{ key: "latte", name: "Latte", qty: 10, ttc: 5000, ht: 4545 }, { key: "mocha", name: "Mocha", qty: 2, ttc: 1040, ht: 945 }, { key: "the", name: "Thé", qty: 1, ttc: 380, ht: 345 }], m);
+  assert.equal(rows[0].margin, 4545 - 652); // 0,652 € × 10 = 652 centimes
+  assert.equal(S.foodCostLevel(rows[0].foodCost), "good");
+  assert.equal(rows[1].cost, 1.1);
+  assert.equal(rows[2].cost, null);
+  const t = S.marginTotals(rows);
+  assert.equal(t.missing, 1);
+  assert.equal(t.coveredHt, 4545 + 945);
+});
+
+test("validation des marges : recettes vers des ingrédients inconnus retirées, valeurs invalides signalées", () => {
+  const r = S.validateMargins({ vat: 55, ingredients: [{ id: "x", name: "", packQty: 0, packPrice: -1 }], products: { a: { name: "A", recipe: [{ ing: "nope", qty: 1 }] }, b: { name: "B", cost: "abc" } } });
+  assert.equal(r.ok, false);
+  assert.equal(r.margins.vat, 10);
+  assert.deepEqual(r.margins.products, {});
+  assert.equal(r.errors.length, 5);
+});
+
+function withLocalData() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "combray-"));
+  process.env.COMBRAY_DATA_DIR = dir;
+  delete process.env.SUPABASE_URL; delete process.env.VERCEL;
+  for (const k of Object.keys(require.cache)) if (/api[\\/]_lib/.test(k)) delete require.cache[k];
+  return dir;
+}
+
+test("synchronisation par petits morceaux = synchronisation d'un coup (faux SumUp)", async () => {
+  globalThis.__sumupFetch = require("../scripts/fake-sumup.js").fakeFetch;
+  process.env.SUMUP_HISTORY_DAYS = "20";
+  const totals = [];
+  for (const budgetMs of [60000, 1]) {
+    withLocalData();
+    const sync = require("../api/_lib/sync.js");
+    let r, n = 0;
+    do { r = await sync.runSync({ budgetMs }); n++; } while (!r.done && n < 400);
+    assert.ok(r.done);
+    const today = S.parisSlot(Date.now()).day, from = S.addDays(today, -19);
+    const s = S.summarize(await sync.readDays(from, today), from, today);
+    const productTtc = s.productList.reduce((a, p) => a + p.ttc, 0);
+    assert.equal(productTtc, s.ca, "le détail produits correspond aux encaissements");
+    assert.equal(s.productDays, 20);
+    totals.push(s.ca);
+    if (budgetMs === 1) assert.ok(n > 10, "plusieurs morceaux");
+  }
+  assert.equal(totals[0], totals[1]);
+  delete globalThis.__sumupFetch;
+});
+
+test("Supabase : lecture, écriture par colonnes et verrou optimiste des documents", async () => {
+  withLocalData();
+  process.env.SUPABASE_URL = "https://exemple.supabase.co";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "service";
+  const calls = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", prefer: init.headers.Prefer, body: init.body && JSON.parse(init.body), key: init.headers.apikey });
+    if (url.includes("admin_docs?select")) return new Response(JSON.stringify([{ data: { vat: 10 }, version: 3 }]), { status: 200 });
+    if (init.method === "PATCH") return new Response(url.includes("version=eq.3") ? JSON.stringify([{ version: 4 }]) : "[]", { status: 200 });
+    if (url.includes("sales_days?select")) return new Response(JSON.stringify([{ day: "2026-12-12", ca: 100, refunds: 0, tickets: 1, hours: {}, types: {}, products: null }]), { status: 200 });
+    return new Response("", { status: 201 });
+  };
+  try {
+    const ds = require("../api/_lib/datastore.js");
+    assert.equal(ds.mode(), "supabase");
+    assert.deepEqual(await ds.getDoc("marges"), { data: { vat: 10 }, version: 3 });
+    assert.equal(await ds.putDoc("marges", { vat: 5.5 }, 3, "Marie"), 4);
+    await assert.rejects(ds.putDoc("marges", { vat: 5.5 }, 2, "Marie"), e => e.status === 409);
+    assert.deepEqual(await ds.getDays("2026-12-01", "2026-12-31"), { "2026-12-12": { ca: 100, refunds: 0, tickets: 1, hours: {}, types: {} } });
+    await ds.saveDays([{ day: "2026-12-12", products: {} }]);
+    const upsert = calls.at(-1);
+    assert.match(upsert.url, /sales_days\?on_conflict=day$/);
+    assert.match(upsert.prefer, /merge-duplicates/);
+    assert.deepEqual(upsert.body, [{ day: "2026-12-12", products: {} }]);
+    assert.ok(calls.every(c => c.key === "service"));
+  } finally {
+    globalThis.fetch = real;
+    delete process.env.SUPABASE_URL; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  }
+});

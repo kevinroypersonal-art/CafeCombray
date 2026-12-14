@@ -2,6 +2,8 @@
   "use strict";
 
   var C = window.COMBRAY || {};
+  var M = window.CombrayModel;
+  var TODAY = M.parisNow().date;
   var ADDRESS = "3 rue de Moscou, 75008 Paris";
   var GEO = { lat: 48.87987, lng: 2.32634 };
   var DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
@@ -16,21 +18,32 @@
     return node;
   }
 
-  function formatTime(t) {
-    var parts = t.split(":");
-    return parseInt(parts[0], 10) + "h" + (parts[1] === "00" ? "" : parts[1]);
+  var formatTime = M.formatTime;
+
+  /* Statut : « Ouverture le … », « Ouvert jusqu'à 17h30 », « Fermé · ouvre demain à 9h » (heure de Paris) */
+  function renderStatus() {
+    var status = M.statusAt(C);
+    $all("[data-status]").forEach(function (n) {
+      n.textContent = status.text;
+      n.classList.toggle("is-open", status.state === "open" || status.state === "unknown");
+      n.classList.toggle("is-closed", status.state === "closed");
+    });
   }
 
-  /* Statut d'ouverture : « Ouverture le … » puis « Ouvert » */
-  function renderStatus() {
-    if (!C.openingDate) return;
-    var opening = new Date(C.openingDate + "T00:00:00");
-    if (new Date() >= opening) {
-      $all("[data-status]").forEach(function (n) {
-        n.textContent = "Ouvert";
-        n.classList.add("is-open");
-      });
+  /* Bandeau d'annonce (dates de début et de fin facultatives) */
+  function renderAnnouncement() {
+    var a = M.activeAnnouncement(C, TODAY);
+    var bar = document.querySelector("[data-announcement]");
+    if (!a || !bar) return;
+    bar.querySelector("p").textContent = a.text;
+    if (a.link) {
+      var link = el("a", null, a.linkText || "En savoir plus");
+      link.href = a.link;
+      if (/^https:/.test(a.link)) { link.target = "_blank"; link.rel = "noopener"; }
+      bar.querySelector("p").appendChild(document.createTextNode(" "));
+      bar.querySelector("p").appendChild(link);
     }
+    bar.hidden = false;
   }
 
   /* Horaires : regroupe chaque jour avec son créneau */
@@ -41,18 +54,34 @@
     hours.forEach(function (h) {
       h.days.forEach(function (d) { byDay[d.toLowerCase()] = h; });
     });
-    var today = DAYS[(new Date().getDay() + 6) % 7];
+    var today = DAYS[M.dayIndex(TODAY)];
+    var closedToday = M.closureOn(C, TODAY);
     var dl = el("dl", "hours");
     DAYS.forEach(function (d) {
       var row = el("div", d === today ? "hours__row is-today" : "hours__row");
       row.appendChild(el("dt", null, d.charAt(0).toUpperCase() + d.slice(1)));
       var h = byDay[d];
-      row.appendChild(el("dd", null, h ? formatTime(h.open) + " – " + formatTime(h.close) : "Fermé"));
+      var text = h ? formatTime(h.open) + " – " + formatTime(h.close) : "Fermé";
+      if (d === today && closedToday) text = "Fermé exceptionnellement";
+      row.appendChild(el("dd", null, text));
       dl.appendChild(row);
     });
     var target = document.querySelector("[data-hours]");
     target.innerHTML = "";
     target.appendChild(dl);
+
+    var closures = M.upcomingClosures(C, TODAY, 45);
+    if (closures.length) {
+      var box = el("div", "closures");
+      box.appendChild(el("p", "closures__title", "Fermetures exceptionnelles"));
+      var ul = el("ul");
+      closures.forEach(function (x) {
+        var text = M.formatRange(x.from < TODAY ? TODAY : x.from, x.to, TODAY);
+        ul.appendChild(el("li", null, text.charAt(0).toUpperCase() + text.slice(1) + (x.label ? " · " + x.label : "")));
+      });
+      box.appendChild(ul);
+      target.appendChild(box);
+    }
   }
 
   /* Carte */
@@ -70,11 +99,11 @@
       section.appendChild(el("span", "menu__rule"));
       var ul = el("ul", "menu__list");
       group.items.forEach(function (item) {
-        var li = el("li", "menu__item");
+        var li = el("li", item.soldOut ? "menu__item is-sold-out" : "menu__item");
         var line = el("div", "menu__line");
         line.appendChild(el("span", "menu__name", item.name));
         line.appendChild(el("span", "menu__dots"));
-        line.appendChild(el("span", "menu__price", item.price + " €"));
+        line.appendChild(el("span", "menu__price", item.soldOut ? "Épuisé" : item.price + " €"));
         li.appendChild(line);
         if (item.description) li.appendChild(el("p", "menu__desc", item.description));
         ul.appendChild(li);
@@ -91,6 +120,53 @@
       notes.forEach(function (n, i) { foot.appendChild(el("p", i === 0 ? "menu__note--strong" : null, n)); });
       target.appendChild(foot);
     }
+  }
+
+  /* Agenda : événements à venir (lectures, signatures, club de lecture…) */
+  function renderAgenda() {
+    var events = M.upcomingEvents(C, TODAY).slice(0, 6);
+    var section = document.querySelector("[data-agenda]");
+    if (!events.length || !section) return;
+    var list = section.querySelector(".agenda__list");
+    events.forEach(function (e) {
+      var li = el("li", "agenda__item");
+      var when = el("p", "agenda__date", M.formatDate(e.date, TODAY) + (e.time ? " · " + formatTime(e.time) : ""));
+      li.appendChild(when);
+      li.appendChild(el("h3", null, e.title));
+      if (e.description) li.appendChild(el("p", "agenda__desc", e.description));
+      if (e.link) {
+        var a = el("a", "link-arrow link-arrow--green", "En savoir plus");
+        a.href = e.link;
+        if (/^https:/.test(e.link)) { a.target = "_blank"; a.rel = "noopener"; }
+        li.appendChild(a);
+      }
+      list.appendChild(li);
+    });
+    section.hidden = false;
+  }
+
+  /* Les livres : modalités et coups de cœur du libraire */
+  function renderBooks() {
+    if (C.booksInfo) {
+      var info = document.querySelector("[data-books-info]");
+      info.textContent = C.booksInfo;
+      info.classList.remove("placeholder");
+    }
+    var books = C.books || [];
+    var target = document.querySelector("[data-books]");
+    if (!books.length || !target) return;
+    var ul = el("ul", "picks");
+    books.forEach(function (b) {
+      var li = el("li", "picks__item");
+      var t = el("p", "picks__title");
+      t.appendChild(el("i", null, b.title));
+      t.appendChild(document.createTextNode(", " + b.author));
+      li.appendChild(t);
+      if (b.note) li.appendChild(el("p", "picks__note", b.note));
+      ul.appendChild(li);
+    });
+    target.appendChild(ul);
+    target.hidden = false;
   }
 
   /* Instagram, e-mail, téléphone */
@@ -193,6 +269,12 @@
         };
       });
     }
+    var special = (C.closures || []).filter(function (x) { return (x.to || x.from) >= TODAY; });
+    if (special.length) {
+      data.specialOpeningHoursSpecification = special.map(function (x) {
+        return { "@type": "OpeningHoursSpecification", validFrom: x.from, validThrough: x.to || x.from, opens: "00:00", closes: "00:00" };
+      });
+    }
     if (C.instagram) data.sameAs = ["https://www.instagram.com/" + C.instagram.replace(/^@/, "") + "/"];
     if (C.email) data.email = C.email;
     if (C.phone) data.telephone = C.phone;
@@ -203,8 +285,11 @@
   }
 
   renderStatus();
+  renderAnnouncement();
   renderHours();
   renderMenu();
+  renderAgenda();
+  renderBooks();
   renderContact();
   setDirections();
   setMap();

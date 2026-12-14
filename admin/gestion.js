@@ -1,0 +1,484 @@
+/*
+ * Gestion : ventes (SumUp), marges par produit et ingrédients. Se branche sur l'administration (admin.js) :
+ * onglets, statistique « Ventes aujourd'hui » et points « À faire » de l'Accueil.
+ * Les chiffres viennent de /api/admin/sales (Supabase, alimenté par la synchronisation SumUp) ;
+ * les coûts et recettes de /api/admin/margins. Rien de tout cela n'est public.
+ */
+(function () {
+  "use strict";
+
+  var A = window.CombrayAdmin, SM = window.CombraySales, CM = window.CombrayModel;
+  if (!A || !SM) return;
+  var h = A.h, button = A.button, head = A.head;
+
+  var G = {
+    status: null, statusError: null,
+    days: {}, have: null,               // jours chargés et intervalle couvert { from, to }
+    loading: false, error: null,
+    syncing: false, syncText: null,
+    margins: null, marginsVersion: null, marginsSaved: null, marginsError: null, saving: false, saveErrors: null,
+    period: "7j", open: {}              // lignes de recette dépliées (Marges)
+  };
+
+  var TYPE_LABELS = { POS: "Carte (terminal)", CASH: "Espèces", ECOM: "En ligne", MOTO: "Téléphone", AUTRE: "Autre" };
+  var UNIT_LABELS = { g: "g", ml: "ml", piece: "pièce" };
+  var BASIS_DAYS = 30; // période de référence des marges
+
+  /* ── Format ─────────────────────────────────────────── */
+
+  function euros(c, digits) {
+    return (c / 100).toLocaleString("fr-FR", { minimumFractionDigits: digits == null ? 0 : digits, maximumFractionDigits: digits == null ? 0 : digits }) + " €";
+  }
+  function eur2(v) { return v == null ? "—" : v.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €"; }
+  function pct(x, digits) { return x == null ? "—" : (x * 100).toLocaleString("fr-FR", { maximumFractionDigits: digits || 0 }) + " %"; }
+  function signed(x) {
+    if (x == null || !isFinite(x)) return null;
+    var s = (x * 100).toLocaleString("fr-FR", { maximumFractionDigits: 0 });
+    return (x > 0 ? "+" : x < 0 ? "" : "±") + s + " %";
+  }
+  function deltaNode(now, before, label) {
+    var d = SM.delta(now, before);
+    if (d == null) return label ? h("span", { class: "muted" }, label + " : pas de comparaison") : null;
+    return h("span", { class: d >= 0.005 ? "up" : d <= -0.005 ? "down" : "muted" }, signed(d) + (label ? " " + label : ""));
+  }
+  function dayLabel(iso) { return CM.formatDate(iso, A.today()); }
+  function shortDay(iso) { var d = iso.split("-"); return +d[2] + "/" + +d[1]; }
+
+  /* ── Données ────────────────────────────────────────── */
+
+  async function loadStatus() {
+    try { G.status = (await A.api("GET", "/api/admin/sales?from=" + A.today() + "&to=" + A.today())).status; G.statusError = null; }
+    catch (e) { G.statusError = e.message; }
+  }
+
+  /** Charge les jours manquants pour couvrir [from, to]. */
+  async function ensureDays(from, to) {
+    if (G.have && G.have.from <= from && G.have.to >= to) return;
+    var f = G.have && G.have.from < from ? G.have.from : from, t = G.have && G.have.to > to ? G.have.to : to;
+    G.loading = true;
+    try {
+      var r = await A.api("GET", "/api/admin/sales?from=" + f + "&to=" + t);
+      G.days = r.days; G.status = r.status; G.have = { from: f, to: t }; G.error = null;
+    } catch (e) { G.error = e.message; }
+    G.loading = false;
+  }
+
+  async function loadMargins() {
+    try {
+      var r = await A.api("GET", "/api/admin/margins");
+      G.margins = r.margins; G.marginsVersion = r.version; G.marginsSaved = JSON.stringify(r.margins); G.marginsError = null;
+    } catch (e) { G.marginsError = e.message; }
+  }
+  function marginsDirty() { return !!G.margins && JSON.stringify(SM.validateMargins(G.margins).margins) !== G.marginsSaved; }
+
+  async function saveMargins() {
+    var checked = SM.validateMargins(G.margins);
+    if (!checked.ok) { G.saveErrors = checked.errors; A.render(); return; }
+    G.saving = true; G.saveErrors = null; A.render();
+    try {
+      var r = await A.api("PUT", "/api/admin/margins", { margins: checked.margins, base: G.marginsVersion });
+      G.margins = r.margins; G.marginsVersion = r.version; G.marginsSaved = JSON.stringify(r.margins);
+      A.toast("Coûts enregistrés.");
+    } catch (e) {
+      G.saveErrors = e.errors || [e.message + (e.conflict ? " (quelqu'un d'autre a enregistré entre-temps)" : "")];
+    }
+    G.saving = false; A.render();
+  }
+
+  /** Lit SumUp par morceaux jusqu'au bout, puis recharge les chiffres. */
+  async function syncNow(quiet) {
+    if (G.syncing) return;
+    G.syncing = true; G.syncText = "Connexion à SumUp…"; if (!quiet) A.render();
+    try {
+      for (var i = 0; i < 200; i++) {
+        var r = await A.api("POST", "/api/admin/sales", {});
+        G.status = r.status;
+        if (r.done) break;
+        G.syncText = r.phase === "encaissements" ? "Lecture des encaissements… jusqu'au " + dayLabel(r.reached) : "Lecture des produits vendus… " + (r.reached ? dayLabel(r.reached) : "");
+        if (isGestionTab()) A.render();
+      }
+      G.have = null; G.days = {};
+      await ensureDays(SM.addDays(A.today(), -(BASIS_DAYS + 7)), A.today());
+      if (!quiet) A.toast("Ventes à jour.");
+    } catch (e) {
+      if (!quiet) A.toast(e.message);
+      await loadStatus();
+    }
+    G.syncing = false; G.syncText = null;
+    if (!quiet || isGestionTab()) A.render();
+  }
+
+  function isGestionTab() { return ["ventes", "marges", "ingredients", "accueil"].indexOf(A.tab()) !== -1; }
+
+  /* ── Périodes ───────────────────────────────────────── */
+
+  var PERIODS = [
+    { id: "jour", label: "Aujourd'hui" }, { id: "hier", label: "Hier" }, { id: "7j", label: "7 derniers jours" },
+    { id: "30j", label: "30 derniers jours" }, { id: "mois", label: "Ce mois-ci" }, { id: "mois-1", label: "Mois dernier" }
+  ];
+  /** Période et période de comparaison. Les journées se comparent au même jour de la semaine précédente. */
+  function period(id) {
+    var t = A.today(), y = SM.addDays(t, -1);
+    if (id === "jour") return { from: t, to: t, prevFrom: SM.addDays(t, -7), prevTo: SM.addDays(t, -7), vs: "vs " + CM.DAYS[SM.weekday(t)] + " dernier à la même heure", partial: true };
+    if (id === "hier") return { from: y, to: y, prevFrom: SM.addDays(y, -7), prevTo: SM.addDays(y, -7), vs: "vs " + CM.DAYS[SM.weekday(y)] + " précédent" };
+    if (id === "7j" || id === "30j") {
+      var n = id === "7j" ? 7 : 30, from = SM.addDays(t, -n);
+      return { from: from, to: y, prevFrom: SM.addDays(from, -n), prevTo: SM.addDays(from, -1), vs: "vs les " + n + " jours d'avant" };
+    }
+    var first = t.slice(0, 8) + "01";
+    if (id === "mois") {
+      var prevFirst = SM.addDays(first, -1).slice(0, 8) + "01", same = prevFirst.slice(0, 8) + t.slice(8);
+      var prevLast = SM.addDays(first, -1);
+      return { from: first, to: t, prevFrom: prevFirst, prevTo: same < prevLast ? same : prevLast, vs: "vs même période du mois dernier", partial: true };
+    }
+    var lastMonthEnd = SM.addDays(first, -1), lastMonthStart = lastMonthEnd.slice(0, 8) + "01";
+    var before = SM.addDays(lastMonthStart, -1);
+    return { from: lastMonthStart, to: lastMonthEnd, prevFrom: before.slice(0, 8) + "01", prevTo: before, vs: "vs le mois d'avant" };
+  }
+
+  /** Synthèse de la période précédente ; pour « aujourd'hui », seulement jusqu'à l'heure actuelle. */
+  function previousSummary(p) {
+    var days = G.days;
+    if (p.partial && p.from === p.to) {
+      var hour = new Date().toLocaleString("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", hourCycle: "h23" });
+      var d = days[p.prevFrom], cut = { ca: 0, refunds: 0, tickets: 0, hours: {}, types: {} };
+      if (d) Object.keys(d.hours).forEach(function (k) { if (+k <= +hour) { cut.ca += d.hours[k][0]; cut.tickets += d.hours[k][1]; cut.hours[k] = d.hours[k]; } });
+      var fake = {}; fake[p.prevFrom] = cut;
+      return SM.summarize(fake, p.prevFrom, p.prevTo);
+    }
+    return SM.summarize(days, p.prevFrom, p.prevTo);
+  }
+
+  /* ── Graphiques (SVG) ───────────────────────────────── */
+
+  function svg(tag, attrs) {
+    var n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+    for (var i = 2; i < arguments.length; i++) if (arguments[i] != null) n.append(arguments[i]);
+    return n;
+  }
+  /** Barres verticales : [{ label, value, title, muted }]. */
+  function bars(items, o) {
+    o = o || {};
+    var W = 720, H = 200, pad = 22, L = 56, max = Math.max.apply(null, items.map(function (x) { return x.value; }).concat([1]));
+    if (max <= 1) return h("p", { class: "empty" }, "Aucune vente sur cette période.");
+    var bw = (W - L) / items.length, chart = svg("svg", { viewBox: "0 0 " + W + " " + (H + pad), class: "chart", role: "img", "aria-label": o.label || "" });
+    [0.5, 1].forEach(function (f) {
+      chart.append(svg("line", { x1: L, x2: W, y1: H - H * f * 0.92, y2: H - H * f * 0.92, class: "chart__grid" }));
+      chart.append(svg("text", { x: L - 8, y: H - H * f * 0.92 + 4, class: "chart__axis", "text-anchor": "end" }, euros(max * f)));
+    });
+    var every = Math.ceil(items.length / 16);
+    items.forEach(function (x, i) {
+      var bh = x.value / max * H * 0.92;
+      var rect = svg("rect", { x: L + i * bw + bw * 0.12, y: H - bh, width: Math.max(1, bw * 0.76), height: Math.max(0, bh), rx: 2, class: "chart__bar" + (x.muted ? " is-muted" : "") }, svg("title", {}, x.title));
+      chart.append(rect);
+      if (i % every === 0) chart.append(svg("text", { x: L + i * bw + bw / 2, y: H + 15, class: "chart__axis", "text-anchor": "middle" }, x.label));
+    });
+    return chart;
+  }
+
+  /** Affluence : tickets moyens par jour de semaine et heure. */
+  function heatmap(grid) {
+    var hours = [], max = 0;
+    grid.forEach(function (row) { row.forEach(function (v, hr) { if (v > 0 && hours.indexOf(hr) === -1) hours.push(hr); if (v > max) max = v; }); });
+    hours.sort(function (a, b) { return a - b; });
+    if (!hours.length) return h("p", { class: "empty" }, "Pas encore de données.");
+    var full = []; for (var x = hours[0]; x <= hours[hours.length - 1]; x++) full.push(x);
+    return h("div", { class: "heat-wrap" }, h("table", { class: "heat" },
+      h("thead", null, h("tr", null, h("th"), full.map(function (hr) { return h("th", null, hr + "h"); }))),
+      h("tbody", null, CM.DAYS.map(function (d, wd) {
+        return h("tr", null, h("th", null, d.slice(0, 3)), full.map(function (hr) {
+          var v = grid[wd][hr], a = max ? v / max : 0;
+          return h("td", { style: "background:rgba(47,74,57," + (0.06 + a * 0.85).toFixed(2) + ");color:" + (a > 0.5 ? "#fff" : "inherit"), title: CM.DAYS[wd] + " " + hr + "h : " + v.toFixed(1) + " tickets en moyenne" }, v >= 0.5 ? Math.round(v) : "");
+        }));
+      }))));
+  }
+
+  /* ── Lignes de produits (ventes réelles + carte + coûts) ── */
+
+  function menuPrices() {
+    var out = {};
+    (A.S.content ? A.S.content.menu : []).forEach(function (g) { g.items.forEach(function (it) { out[SM.productKey(it.name)] = { name: it.name, price: Number(String(it.price).replace(",", ".")) }; }); });
+    return out;
+  }
+  function basis() {
+    var t = A.today();
+    return SM.summarize(G.days, SM.addDays(t, -BASIS_DAYS), SM.addDays(t, -1));
+  }
+  /** Tous les produits : vendus sur la période de référence, à la carte, ou déjà chiffrés. */
+  function productRows() {
+    var b = basis(), menu = menuPrices(), seen = {}, list = b.productList.slice();
+    list.forEach(function (p) { seen[p.key] = true; });
+    Object.keys(menu).forEach(function (k) { if (!seen[k]) { seen[k] = true; list.push({ key: k, name: menu[k].name, qty: 0, ttc: 0, ht: 0 }); } });
+    Object.keys((G.margins && G.margins.products) || {}).forEach(function (k) { if (!seen[k]) { seen[k] = true; list.push({ key: k, name: G.margins.products[k].name, qty: 0, ttc: 0, ht: 0 }); } });
+    var rows = SM.marginRows(list, G.margins || {});
+    rows.forEach(function (r) {
+      var m = menu[r.key];
+      r.menuPrice = m ? m.price : null;
+      if (!r.qty && m) { r.unitTtc = m.price; r.unitHt = m.price / (1 + (G.margins ? G.margins.vat : 10) / 100); if (r.cost != null) { r.unitMargin = r.unitHt - r.cost; r.foodCost = r.cost / r.unitHt; } }
+      r.priceGap = m && r.qty ? Math.abs(r.unitTtc - m.price) >= 0.1 : false;
+    });
+    return { rows: rows, basis: b };
+  }
+
+  /* ── Accueil : statistique et « À faire » ───────────── */
+
+  A.HOOKS.stats.push(function () {
+    if (!G.status || !G.status.configured || !G.status.lastRunAt) return [];
+    var t = A.today(), p = period("jour"), now = SM.summarize(G.days, t, t), before = previousSummary(p);
+    var y = SM.addDays(t, -1), yesterday = SM.summarize(G.days, y, y);
+    var hint = now.tickets && before.ca ? h("span", null, A.plural(now.tickets, "ticket", "tickets") + " · ", deltaNode(now.ca, before.ca, p.vs))
+      : now.tickets ? A.plural(now.tickets, "ticket", "tickets") : "Hier : " + euros(yesterday.ca) + ", " + A.plural(yesterday.tickets, "ticket", "tickets");
+    return [{ label: "Ventes aujourd'hui", value: euros(now.ca), hint: hint }];
+  });
+
+  A.HOOKS.todos.push(function () {
+    var out = [];
+    if (G.status && !G.status.configured) {
+      out.push({ level: "idea", title: "Connecter SumUp", text: "Pour suivre les ventes et les marges : ajoutez la clé API SumUp (SUMUP_API_KEY) dans Vercel.", actions: [{ label: "Voir comment", go: "ventes" }] });
+      return out;
+    }
+    if (G.status && G.status.lastError) out.push({ level: "warn", title: "La lecture des ventes SumUp a échoué", text: G.status.lastError, actions: [{ label: "Réessayer", run: function () { syncNow(false); } }] });
+    if (!G.margins || !G.have) return out;
+    var pr = productRows(), sold = pr.rows.filter(function (r) { return r.qty > 0; });
+    var missing = sold.filter(function (r) { return r.cost == null; });
+    if (missing.length) {
+      var totals = SM.marginTotals(sold);
+      out.push({ level: "warn", title: A.plural(missing.length, "produit vendu sans coût", "produits vendus sans coût"),
+        text: "La marge n'est calculée que sur " + pct(totals.coverage) + " du chiffre d'affaires. " + missing.slice(0, 4).map(function (r) { return r.name; }).join(", ") + (missing.length > 4 ? "…" : ""),
+        actions: [{ label: "Renseigner les coûts", go: "marges" }] });
+    }
+    var gaps = sold.filter(function (r) { return r.priceGap; });
+    if (gaps.length) out.push({ level: "warn", title: "Prix différents entre la carte du site et la caisse",
+      text: gaps.slice(0, 3).map(function (r) { return r.name + " : carte " + eur2(r.menuPrice) + ", caisse " + eur2(r.unitTtc); }).join(" · "),
+      actions: [{ label: "Corriger la carte", go: "carte" }] });
+    var high = sold.filter(function (r) { return SM.foodCostLevel(r.foodCost) === "high"; });
+    if (high.length) out.push({ level: "info", title: A.plural(high.length, "produit au coût matière élevé", "produits au coût matière élevé") + " (plus de 35 %)",
+      text: high.slice(0, 4).map(function (r) { return r.name + " " + pct(r.foodCost); }).join(" · ") + ". Revoir le prix, la portion ou le fournisseur ?",
+      actions: [{ label: "Voir les marges", go: "marges" }] });
+    return out;
+  });
+
+  A.HOOKS.counts.push(function () {
+    if (!G.margins || !G.have) return {};
+    var missing = productRows().rows.filter(function (r) { return r.qty > 0 && r.cost == null; }).length;
+    return missing ? { marges: missing } : {};
+  });
+
+  A.HOOKS.dirty.push(marginsDirty);
+
+  A.HOOKS.ready.push(async function () {
+    await Promise.all([loadStatus(), loadMargins()]);
+    if (G.status && G.status.configured) {
+      await ensureDays(SM.addDays(A.today(), -(BASIS_DAYS + 7)), A.today());
+      A.render();
+      // Chiffres de plus de 15 minutes : on relit SumUp en arrière-plan.
+      var age = G.status.lastRunAt ? Date.now() - new Date(G.status.lastRunAt) : Infinity;
+      if (age > 15 * 60000 && !G.status.lastError) syncNow(true);
+    } else A.render();
+  });
+
+  /* ── Pages ──────────────────────────────────────────── */
+
+  function syncLine() {
+    var st = G.status;
+    if (!st) return null;
+    return h("span", { class: "small muted" },
+      G.syncing ? G.syncText : st.lastDoneAt ? "SumUp · à jour " + A.ago(st.lastDoneAt) : st.lastRunAt ? "SumUp · lecture en cours" : "SumUp · jamais lu");
+  }
+  function syncButton() { return button(G.syncing ? "Lecture…" : "Actualiser", function () { syncNow(false); }, { disabled: G.syncing }); }
+
+  function notConfigured() {
+    return h("div", { class: "card" }, h("h2", null, "Connecter SumUp"),
+      h("p", null, "Les ventes viennent de votre caisse SumUp. Pour les afficher ici :"),
+      h("ol", { class: "steps" },
+        h("li", null, "Dans SumUp : ", h("b", null, "Paramètres → Développeurs → Clés API"), ", créez une clé."),
+        h("li", null, "Dans Vercel : ajoutez-la dans la variable ", h("code", null, "SUMUP_API_KEY"), ", avec ", h("code", null, "SUPABASE_URL"), " et ", h("code", null, "SUPABASE_SERVICE_ROLE_KEY"), ", puis redéployez."),
+        h("li", null, "Revenez ici : la première lecture récupère les " + (G.status ? G.status.historyDays : 120) + " derniers jours.")));
+  }
+
+  A.VIEWS.ventes = function () {
+    if (G.statusError) return [head("Ventes"), h("div", { class: "alert alert--error" }, G.statusError)];
+    if (!G.status) return [head("Ventes"), h("p", { class: "muted" }, "Chargement…")];
+    if (!G.status.configured) return [head("Ventes", "Chiffre d'affaires, tickets, affluence et produits, depuis la caisse SumUp."), notConfigured()];
+    if (!G.status.lastDoneAt && !G.syncing) return [head("Ventes", null, syncButton()),
+      h("div", { class: "card" }, h("h2", null, "Première lecture"), h("p", null, "SumUp est connecté. La première lecture récupère l'historique des " + G.status.historyDays + " derniers jours : quelques minutes, à faire une fois."),
+        G.status.lastError && h("div", { class: "alert alert--error" }, G.status.lastError),
+        h("div", { class: "toolbar" }, button("Lancer la lecture", function () { syncNow(false); }, { cls: "btn--gold" })))];
+
+    var p = period(G.period);
+    var need = p.prevFrom < p.from ? p.prevFrom : p.from;
+    if (!G.have || G.have.from > need || G.have.to < p.to) {
+      if (!G.loading) ensureDays(need, A.today()).then(A.render);
+      return [head("Ventes", null, h("div", { class: "head-actions" }, syncLine(), syncButton())), h("p", { class: "muted" }, "Chargement des chiffres…")];
+    }
+    var s = SM.summarize(G.days, p.from, p.to), b = previousSummary(p);
+    var rows = SM.marginRows(s.productList, G.margins || {}), totals = SM.marginTotals(rows);
+    var single = p.from === p.to;
+    var typesTotal = Object.keys(s.types).reduce(function (a, k) { return a + s.types[k]; }, 0);
+
+    return [
+      head("Ventes", null, h("div", { class: "head-actions" }, syncLine(), syncButton())),
+      G.error && h("div", { class: "alert alert--error" }, G.error),
+      h("div", { class: "chips", role: "group", "aria-label": "Période" }, PERIODS.map(function (x) {
+        return h("button", { type: "button", class: "chip" + (x.id === G.period ? " is-on" : ""), "aria-pressed": x.id === G.period ? "true" : "false", onclick: function () { G.period = x.id; A.render(); } }, x.label);
+      })),
+      h("p", { class: "small muted", style: "margin:.5rem 0 1rem" }, single ? A.cap(dayLabel(p.from)) : "Du " + dayLabel(p.from) + " au " + dayLabel(p.to), " · ", p.vs.replace(/^vs /, "comparé à : ")),
+      h("div", { class: "stats" },
+        statBox("Chiffre d'affaires TTC", euros(s.ca), deltaNode(s.ca, b.ca)),
+        statBox("Tickets", s.tickets.toLocaleString("fr-FR"), deltaNode(s.tickets, b.tickets)),
+        statBox("Panier moyen", euros(s.basket, 2), deltaNode(s.basket, b.basket)),
+        statBox("Marge brute estimée HT", totals.rate == null ? "—" : euros(totals.margin),
+          totals.rate == null ? (rows.length ? "Renseignez les coûts dans Marges" : "Pas de détail produit") : "Coût matière " + pct(1 - totals.rate) + " · sur " + pct(totals.coverage) + " du CA")),
+      h("div", { class: "card" }, h("h2", null, single ? "Chiffre d'affaires par heure" : "Chiffre d'affaires par jour"),
+        single ? bars(s.byHour.map(function (x, hr) { return { label: hr + "h", value: x[0], title: hr + "h : " + euros(x[0]) + " · " + x[1] + " tickets" }; }).filter(function (x, hr) { return hr >= 7 && hr <= 20; }), { label: "Chiffre d'affaires par heure" })
+          : bars(s.byDay.map(function (d) { return { label: shortDay(d.day), value: d.ca, muted: !d.tickets, title: A.cap(dayLabel(d.day)) + " : " + euros(d.ca) + " · " + d.tickets + " tickets" }; }), { label: "Chiffre d'affaires par jour" })),
+      h("div", { class: "grid2" },
+        !single && h("div", { class: "card" }, h("h2", null, "Affluence"), h("p", { class: "small muted" }, "Tickets moyens par heure, selon le jour de la semaine : utile pour caler les plannings."), heatmap(s.grid)),
+        h("div", { class: "card" }, h("h2", null, "Encaissements"),
+          typesTotal ? h("ul", { class: "split-list" }, Object.keys(s.types).sort(function (x, y) { return s.types[y] - s.types[x]; }).map(function (k) {
+            return h("li", null, h("span", null, TYPE_LABELS[k] || k), h("b", null, euros(s.types[k])), h("span", { class: "muted" }, pct(s.types[k] / typesTotal)));
+          })) : h("p", { class: "empty" }, "Aucun encaissement."),
+          s.refunds ? h("p", { class: "small muted" }, "Remboursements : " + euros(s.refunds, 2)) : null,
+          s.missingDays ? h("p", { class: "small muted" }, A.plural(s.missingDays, "jour", "jours") + " de la période pas encore lus.") : null)),
+      h("div", { class: "card" }, h("h2", null, "Produits vendus"),
+        !rows.length ? h("p", { class: "empty" }, s.productDays ? "Aucun produit sur la période." : "Le détail des produits n'est pas encore lu pour cette période.") :
+          h("div", { class: "table-wrap" }, h("table", { class: "data" },
+            h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Qté"), h("th", { class: "num" }, "CA TTC"), h("th", { class: "num" }, "Part"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge HT"))),
+            h("tbody", null, rows.map(function (r) {
+              return h("tr", null, h("td", null, r.name), h("td", { class: "num" }, r.qty.toLocaleString("fr-FR")), h("td", { class: "num" }, euros(r.ttc)), h("td", { class: "num muted" }, pct(s.ca ? r.ttc / s.ca : 0, 1)),
+                h("td", { class: "num" }, foodCostTag(r.foodCost)), h("td", { class: "num" }, r.margin == null ? h("a", { href: "#marges", class: "small" }, "coût ?") : euros(r.margin)));
+            })))))
+    ];
+  };
+
+  function statBox(label, value, hint) {
+    return h("div", { class: "stat" }, h("div", { class: "stat__label" }, label), h("div", { class: "stat__value" }, value), hint && h("div", { class: "stat__hint" }, hint));
+  }
+  function foodCostTag(r) {
+    var lvl = SM.foodCostLevel(r);
+    return lvl ? h("span", { class: "fc fc--" + lvl }, pct(r)) : h("span", { class: "muted" }, "—");
+  }
+
+  function marginsGuard(title, sub) {
+    if (G.marginsError) return [head(title, sub), h("div", { class: "alert alert--error" }, G.marginsError)];
+    if (!G.margins) return [head(title, sub), h("p", { class: "muted" }, "Chargement…")];
+    return null;
+  }
+  function saveBar() {
+    if (!marginsDirty() && !G.saveErrors) return null;
+    return h("div", { class: "savebar", role: "status" },
+      h("div", null, h("b", null, G.saveErrors ? "À corriger avant d'enregistrer :" : "Coûts modifiés, pas encore enregistrés"),
+        G.saveErrors && h("ul", null, G.saveErrors.slice(0, 6).map(function (e) { return h("li", null, e); }))),
+      h("div", { class: "toolbar", style: "margin:0" },
+        button("Annuler", function () { G.margins = JSON.parse(G.marginsSaved); G.saveErrors = null; A.render(); }),
+        button(G.saving ? "Enregistrement…" : "Enregistrer", saveMargins, { cls: "btn--gold", disabled: G.saving || !marginsDirty() })));
+  }
+  function edited(full) { if (full) A.render(); else { var bar = document.querySelector(".savebar"), next = saveBar(); if (bar && next) bar.replaceWith(next); else if (!bar && next) A.render(); } }
+
+  A.VIEWS.marges = function () {
+    var title = "Marges", sub = "Coût de revient de chaque produit, par recette (ingrédients) ou saisi directement. Prix et quantités : caisse SumUp, " + BASIS_DAYS + " derniers jours.";
+    var guard = marginsGuard(title, sub);
+    if (guard) return guard;
+    var m = G.margins, pr = productRows(), rows = pr.rows;
+    var sold = rows.filter(function (r) { return r.qty > 0; }), totals = SM.marginTotals(sold);
+    var ings = {}; m.ingredients.forEach(function (i) { ings[i.id] = i; });
+
+    function entry(key, name) { return m.products[key] || (m.products[key] = { name: name, cost: null, recipe: [] }); }
+
+    return [
+      head(title, sub),
+      saveBar(),
+      h("div", { class: "stats" },
+        statBox("Marge brute HT (" + BASIS_DAYS + " j)", totals.rate == null ? "—" : euros(totals.margin), totals.rate == null ? null : "Taux de marge " + pct(totals.rate)),
+        statBox("Coût matière moyen", totals.rate == null ? "—" : pct(1 - totals.rate), "Repère café : 25 à 30 %"),
+        statBox("Couverture", pct(totals.coverage), totals.missing ? A.plural(totals.missing, "produit vendu sans coût", "produits vendus sans coût") : "Tous les produits vendus sont chiffrés"),
+        statBox("TVA par défaut", h("label", { class: "inline-input" }, h("input", { type: "number", min: 0, max: 30, step: 0.1, value: m.vat, "aria-label": "TVA par défaut en %", oninput: function (e) { m.vat = Number(e.target.value); edited(false); } }), " %"), "Si la caisse ne la précise pas")),
+      !m.ingredients.length && h("div", { class: "alert alert--info" }, "Astuce : créez d'abord vos ingrédients (onglet ", h("a", { href: "#ingredients" }, "Ingrédients"), ") pour calculer les coûts par recette ; sinon saisissez un coût par produit."),
+      h("div", { class: "card" }, h("div", { class: "table-wrap" }, h("table", { class: "data data--margins" },
+        h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Prix TTC"), h("th", { class: "num" }, "Coût HT"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge / unité HT"), h("th", { class: "num" }, "Vendus"), h("th", { class: "num" }, "Marge " + BASIS_DAYS + " j"), h("th"))),
+        h("tbody", null, rows.map(function (r) {
+          var e = m.products[r.key], hasRecipe = e && e.recipe && e.recipe.length, isOpen = G.open[r.key];
+          var costCell = hasRecipe ? h("span", { title: "Calculé depuis la recette" }, eur2(r.cost), h("span", { class: "tag tag--info", style: "margin:0 0 0 .4rem" }, "recette"))
+            : h("input", { class: "cost-input", inputmode: "decimal", value: e && e.cost != null ? String(e.cost).replace(".", ",") : "", placeholder: "0,00", "aria-label": "Coût HT de " + r.name,
+                oninput: function (ev) { var v = ev.target.value.trim(); var x = entry(r.key, r.name); x.cost = v === "" ? null : v.replace(",", "."); edited(false); },
+                onchange: function () { A.render(); } });
+          var main = h("tr", { class: isOpen ? "is-open" : "" },
+            h("td", null, r.name, r.priceGap && h("span", { class: "tag tag--warn", title: "Prix moyen encaissé " + eur2(r.unitTtc) }, "carte " + eur2(r.menuPrice)), !r.qty && h("span", { class: "muted small" }, r.menuPrice != null ? " · pas vendu" : "")),
+            h("td", { class: "num" }, r.unitTtc ? eur2(r.unitTtc) : "—"),
+            h("td", { class: "num" }, costCell),
+            h("td", { class: "num" }, foodCostTag(r.foodCost)),
+            h("td", { class: "num" }, r.unitMargin == null ? "—" : eur2(r.unitMargin)),
+            h("td", { class: "num" }, r.qty ? r.qty.toLocaleString("fr-FR") : "—"),
+            h("td", { class: "num" }, r.margin == null ? "—" : euros(r.margin)),
+            h("td", null, h("button", { type: "button", class: "btn btn--light btn--small", "aria-expanded": isOpen ? "true" : "false", onclick: function () { G.open[r.key] = !isOpen; A.render(); } }, hasRecipe ? "Recette" : "+ Recette")));
+          if (!isOpen) return main;
+          // La fiche n'est créée qu'au premier ingrédient ajouté : déplier une ligne ne modifie rien.
+          var x = m.products[r.key] || { name: r.name, cost: null, recipe: [] };
+          var editor = h("tr", { class: "recipe-row" }, h("td", { colspan: 8 }, h("div", { class: "recipe" },
+            h("p", { class: "small muted" }, "Quantités par unité vendue. Le coût suit automatiquement le prix des ingrédients."),
+            !m.ingredients.length ? h("p", { class: "empty" }, "Aucun ingrédient : créez-les dans l'onglet Ingrédients.") :
+              x.recipe.map(function (line, i) {
+                var ing = ings[line.ing], unitP = SM.unitPrice(ing);
+                return h("div", { class: "recipe__line" },
+                  h("select", { "aria-label": "Ingrédient", onchange: function (ev) { line.ing = ev.target.value; edited(true); } },
+                    m.ingredients.map(function (o) { return h("option", { value: o.id, selected: o.id === line.ing }, o.name); })),
+                  h("label", { class: "inline-input" }, h("input", { inputmode: "decimal", value: line.qty ? String(line.qty).replace(".", ",") : "", "aria-label": "Quantité",
+                    oninput: function (ev) { line.qty = Number(ev.target.value.replace(",", ".")) || 0; edited(false); }, onchange: function () { A.render(); } }), " " + (ing ? UNIT_LABELS[ing.packUnit] : "")),
+                  h("span", { class: "num small" }, unitP != null && line.qty ? eur2(unitP * line.qty) : "—"),
+                  h("button", { type: "button", class: "icon icon--danger", "aria-label": "Retirer la ligne", onclick: function () { x.recipe.splice(i, 1); edited(true); } }, "×"));
+              }),
+            h("div", { class: "toolbar" },
+              m.ingredients.length ? button("+ Ingrédient", function () { m.products[r.key] = x; x.recipe.push({ ing: m.ingredients[0].id, qty: 0 }); edited(true); }, { cls: "btn--light btn--small" }) : null,
+              hasRecipe ? button("Supprimer la recette (coût saisi à la main)", function () { x.recipe = []; edited(true); }, { cls: "btn--light btn--small" }) : null))));
+          return [main, editor];
+        })))))
+    ];
+  };
+
+  A.VIEWS.ingredients = function () {
+    var title = "Ingrédients", sub = "Prix d'achat HT de ce qui entre dans les recettes. Changer un prix met à jour la marge de tous les produits qui l'utilisent.";
+    var guard = marginsGuard(title, sub);
+    if (guard) return guard;
+    var m = G.margins;
+    var uses = {};
+    Object.keys(m.products).forEach(function (k) { (m.products[k].recipe || []).forEach(function (l) { (uses[l.ing] = uses[l.ing] || []).push(m.products[k].name); }); });
+    function perBase(i) {
+      var p = SM.unitPrice(i); if (p == null) return "—";
+      var u = SM.UNITS[i.packUnit];
+      return eur2(p * u.factor) + " / " + u.base;
+    }
+    var EXAMPLES = [
+      { name: "Café en grains", packQty: 1000, packUnit: "g", packPrice: 24 }, { name: "Lait entier", packQty: 1000, packUnit: "ml", packPrice: 1.1 },
+      { name: "Boisson avoine", packQty: 1000, packUnit: "ml", packPrice: 2.2 }, { name: "Matcha", packQty: 100, packUnit: "g", packPrice: 18 },
+      { name: "Sirop", packQty: 700, packUnit: "ml", packPrice: 9 }, { name: "Thé en vrac", packQty: 100, packUnit: "g", packPrice: 12 },
+      { name: "Gobelet et couvercle", packQty: 1, packUnit: "piece", packPrice: 0.15 }
+    ];
+    return [
+      head(title, sub, button("+ Nouvel ingrédient", function () { m.ingredients.push({ id: "i" + Date.now().toString(36), name: "", packQty: 1000, packUnit: "g", packPrice: 0 }); edited(true); }, { cls: "btn--gold" })),
+      saveBar(),
+      h("div", { class: "card" }, m.ingredients.length ? h("div", { class: "table-wrap" }, h("table", { class: "data data--ings" },
+        h("thead", null, h("tr", null, h("th", null, "Ingrédient"), h("th", null, "Achat (quantité)"), h("th", null, "Prix d'achat HT"), h("th", { class: "num" }, "Revient"), h("th", null, "Utilisé dans"), h("th"))),
+        h("tbody", null, m.ingredients.map(function (i, n) {
+          return h("tr", null,
+            h("td", null, h("input", { value: i.name, maxlength: 60, placeholder: "Café en grains", "aria-label": "Nom", oninput: function (e) { i.name = e.target.value; edited(false); } })),
+            h("td", null, h("div", { class: "inline-input" },
+              h("input", { inputmode: "decimal", value: String(i.packQty).replace(".", ","), "aria-label": "Quantité achetée", style: "max-width:6rem", oninput: function (e) { i.packQty = Number(e.target.value.replace(",", ".")) || 0; edited(false); }, onchange: function () { A.render(); } }),
+              h("select", { "aria-label": "Unité", onchange: function (e) { i.packUnit = e.target.value; edited(true); } }, Object.keys(UNIT_LABELS).map(function (u) { return h("option", { value: u, selected: u === i.packUnit }, UNIT_LABELS[u]); })))),
+            h("td", null, h("div", { class: "inline-input" }, h("input", { inputmode: "decimal", value: String(i.packPrice).replace(".", ","), "aria-label": "Prix d'achat HT", style: "max-width:7rem", oninput: function (e) { i.packPrice = Number(e.target.value.replace(",", ".")) || 0; edited(false); }, onchange: function () { A.render(); } }), " €")),
+            h("td", { class: "num" }, perBase(i)),
+            h("td", { class: "small muted" }, uses[i.id] ? uses[i.id].join(", ") : "—"),
+            h("td", null, h("button", { type: "button", class: "icon icon--danger", "aria-label": "Supprimer " + i.name, onclick: function () {
+              if (uses[i.id] && !confirm("« " + i.name + " » est utilisé dans " + uses[i.id].length + " recette(s), qui seront retirées. Continuer ?")) return;
+              m.ingredients.splice(n, 1);
+              Object.keys(m.products).forEach(function (k) { m.products[k].recipe = (m.products[k].recipe || []).filter(function (l) { return l.ing !== i.id; }); });
+              edited(true);
+            } }, "×")));
+        })))) : h("div", null, h("p", { class: "empty" }, "Aucun ingrédient."),
+          h("div", { class: "toolbar" }, button("Partir d'une liste type (prix à ajuster)", function () {
+            EXAMPLES.forEach(function (x, k) { m.ingredients.push(Object.assign({ id: "i" + Date.now().toString(36) + k }, x)); });
+            edited(true);
+          }))))
+    ];
+  };
+})();
