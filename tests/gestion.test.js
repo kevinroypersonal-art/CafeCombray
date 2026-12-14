@@ -105,3 +105,21 @@ test("Supabase : lecture, écriture par colonnes et verrou optimiste des documen
     delete process.env.SUPABASE_URL; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   }
 });
+
+test("SumUp : lecture d'une vente dans la forme réelle de l'API sales", () => {
+  const { normalizeSale } = require("../api/_lib/sumup.js");
+  const sale = normalizeSale({
+    id: "s1", currency: { code: "EUR", scale: 2 }, state: "CLOSED", created_at: "2026-12-12T09:15:00Z",
+    items: [
+      { type: "CATALOG", name: " Latte ", quantity: 2, price: { unit_amount: 500, total_gross_amount: 1000, total_net_amount: 909, total_gross_amount_final: 900, total_net_amount_final: 818 } },
+      { type: "CUSTOM", name: "Divers", quantity: 1, price: { unit_amount: 250, total_gross_amount: 250, total_net_amount: 227 } },
+    ],
+  });
+  assert.equal(sale.ts, Date.parse("2026-12-12T09:15:00Z"));
+  assert.deepEqual(sale.items, [{ name: "Latte", qty: 2, ttc: 9, ht: 8.18 }, { name: "Divers", qty: 1, ttc: 2.5, ht: 2.27 }]);
+  assert.equal(normalizeSale({ state: "CANCELLED", created_at: "2026-12-12T09:15:00Z", items: [] }), null);
+  const products = {};
+  S.addItems(products, sale.items, 0.1);
+  const latte = Object.values(products).find(p => p.name === "Latte");
+  assert.equal(latte.ttc, 900); assert.equal(latte.ht, 818); assert.equal(latte.qty, 2);
+});

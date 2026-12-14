@@ -1,7 +1,9 @@
 "use strict";
-// Client SumUp en lecture seule (clé API du commerce, SUMUP_API_KEY) : réessais sur 429 / 5xx, User-Agent obligatoire,
-// et lecture tolérante des réponses (l'API « sales », qui donne le détail des produits, n'est pas documentée
-// publiquement : tous les noms de champs supposés sont dans normalizeSale). Repris de Pilotage (sumupdash).
+// Client SumUp en lecture seule (clé API secrète du commerce, SUMUP_API_KEY, « sup_sk_… ») : réessais sur 429 / 5xx,
+// User-Agent obligatoire. L'API « sales » (détail des produits) n'est pas documentée publiquement : sa forme a été
+// relevée sur le vrai compte le 14/12/2026 (montants entiers en unités mineures selon currency.scale, totaux TTC et HT
+// par ligne après remises, 10 ventes par page de la plus récente à la plus ancienne, page suivante par
+// « pagination_token ») ; normalizeSale garde une lecture tolérante de l'ancienne forme supposée.
 const UA = "CafeCombray-Admin/1.0";
 
 class SumUpError extends Error {
@@ -66,18 +68,27 @@ async function salesPage(code, cursor) {
   const body = await get("/v1.0/merchants/" + encodeURIComponent(code) + "/sales", cursor || "");
   const items = Array.isArray(body) ? body : body.items || body.sales || body.data || [];
   const href = (body.links || []).find?.(l => l.rel === "next")?.href;
-  const token = body.next_page_token || body.next_cursor || body.cursor;
-  return { sales: items.map(normalizeSale).filter(Boolean), next: items.length ? (href ? nextQuery(href) : token ? "page_token=" + encodeURIComponent(token) : null) : null };
+  const token = body.pagination_token || body.next_page_token || body.next_cursor;
+  const param = body.pagination_token ? "pagination_token" : "page_token";
+  return { sales: items.map(normalizeSale).filter(Boolean), next: items.length ? (href ? nextQuery(href) : token ? param + "=" + encodeURIComponent(token) : null) : null };
 }
 
 function normalizeSale(s) {
   const ts = time(s.created_at) ?? time(s.timestamp) ?? time(s.date);
   if (ts == null) return null;
-  const status = (str(s.status) || "").toUpperCase();
-  if (/CANCEL|FAIL|VOID/.test(status)) return null;
+  const status = (str(s.state) || str(s.status) || "").toUpperCase();
+  if (/CANCEL|FAIL|VOID|DELETE/.test(status)) return null;
+  const minor = 10 ** num(obj(s.currency)?.scale ?? 2);
   const raw = s.products || s.items || s.line_items || [];
   const items = (Array.isArray(raw) ? raw : []).map(it => {
     const qty = num(it.quantity ?? it.qty ?? 1) || 1;
+    const price = obj(it.price);
+    if (price) {
+      // Forme réelle : totaux de la ligne en unités mineures, remises déduites (_final).
+      const gross = num(price.total_gross_amount_final ?? price.total_gross_amount) / minor;
+      const net = num(price.total_net_amount_final ?? price.total_net_amount) / minor;
+      return { name: (str(it.name) || "").trim(), qty, ttc: Math.round(gross * 100) / 100, ht: Math.round(net * 100) / 100 };
+    }
     const unit = num(it.price_with_vat ?? it.price ?? it.unit_price);
     const total = num(it.total_with_vat ?? it.total_price ?? it.total ?? it.amount) || unit * qty;
     let vat = it.vat_rate ?? it.vat ?? obj(it.tax)?.rate;

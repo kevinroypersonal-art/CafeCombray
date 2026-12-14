@@ -64,7 +64,7 @@
     return days;
   }
 
-  /** Ajoute les lignes d'une vente (items normalisés : { name, qty, ttc (€), vat (0.1) }) aux produits d'un jour. */
+  /** Ajoute les lignes d'une vente (items normalisés : { name, qty, ttc (€), ht (€) ou vat (0.1) }) aux produits d'un jour. */
   function addItems(products, items, defaultVat) {
     items.forEach(function (it) {
       if (!it.name) return;
@@ -74,7 +74,7 @@
       var ttc = cents(it.ttc);
       p.qty += it.qty;
       p.ttc += ttc;
-      p.ht += Math.round(ttc / (1 + vat));
+      p.ht += it.ht != null ? cents(it.ht) : Math.round(ttc / (1 + vat));
     });
     return products;
   }
