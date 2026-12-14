@@ -314,7 +314,6 @@
       var d = S.draft, t = today(), status = M.statusAt(d);
       var hours = M.hoursOn(d, t), closure = M.closureOn(d, t);
       var next = M.upcomingEvents(d, t)[0];
-      var last = S.journal && S.journal[0];
       var list = todos();
       return [
         head("Bonjour " + S.user.name, cap(M.formatDate(t, t))),
@@ -322,8 +321,7 @@
           stat("En ce moment", h("span", null, h("span", { class: "dot" + (status.state === "open" ? "" : " dot--closed") }), status.text)),
           stat("Aujourd'hui", closure ? "Fermé" : hours ? M.formatTime(hours.open) + " – " + M.formatTime(hours.close) : "Fermé", closure ? "Fermeture exceptionnelle" + (closure.label ? " · " + closure.label : "") : null),
           stat("Prochain événement", next ? next.title || "Sans titre" : "Aucun", next ? cap(M.formatDate(next.date, t)) + (next.time ? " · " + M.formatTime(next.time) : "") : null),
-          hook("stats").flat().map(function (x) { return stat(x.label, x.value, x.hint); }),
-          stat("Dernière publication", last ? last.author : S.journalError ? "?" : S.journal ? "Aucune" : "…", last ? ago(last.date) : null)),
+          hook("stats").flat().map(function (x) { return stat(x.label, x.value, x.hint); })),
         h("div", { class: "card" }, h("h2", null, "À faire"),
           list.length ? h("ul", { class: "todo" }, list.map(todoRow)) : h("p", { class: "empty" }, "Rien à signaler : tout est à jour.")),
         h("div", { class: "grid2" },
@@ -603,7 +601,7 @@
       if (r.unchanged) S.notice = { kind: "ok", text: "Rien de nouveau à publier." };
       else if (S.mode === "local") S.notice = { kind: "ok", text: "Enregistré dans config.js (mode local)." };
       else { S.notice = { kind: "progress", text: "Publié. Mise en ligne en cours, environ une minute…" }; watchLive(r.text); }
-      S.journal = null; S.journalError = null; loadJournal();
+      S.journal = null; S.journalError = null; // relu à la prochaine ouverture du Journal
     } catch (e) {
       S.notice = { kind: "error", text: e.message, errors: e.errors, conflict: e.conflict };
     } finally {
@@ -671,7 +669,6 @@
           localStorage.setItem(NAME_KEY, r.user.name);
           S.user = r.user;
           await reload(false);
-          loadJournal();
           hook("ready");
         } catch (ex) {
           err.textContent = ex.message; err.hidden = false; submit.disabled = false; submit.textContent = "Se connecter"; pass.select();
@@ -701,7 +698,6 @@
       if (!s.user) return renderLogin();
       S.user = s.user;
       await reload(false);
-      loadJournal();
       hook("ready");
     } catch (e) {
       document.getElementById("app").replaceChildren(h("div", { class: "login" }, h("div", { class: "alert alert--error" }, "Administration indisponible : " + e.message)));

@@ -15,7 +15,7 @@ L'équipe met le site à jour sans toucher au code :
 
 | Onglet | Rôle |
 | --- | --- |
-| **Accueil** | Ventes du jour (dont espèces), avancement du point mort du mois, statut en ce moment, horaires du jour, prochain événement, dernière publication ; liste « À faire » (produits épuisés, annonce expirée, événements ou fermetures passés, fermeture à venir sans annonce…) ; actions rapides ; les 7 prochains jours. |
+| **Accueil** | Ventes du jour (dont espèces), avancement du point mort du mois, statut en ce moment, horaires du jour, prochain événement ; liste « À faire » (produits épuisés, annonce expirée, événements ou fermetures passés, fermeture à venir sans annonce…) ; actions rapides ; les 7 prochains jours. |
 | **Ventes** | CA HT (estimé : encaissé × part HT des ventes) et TTC, tickets, panier moyen, articles par ticket, comparés à la période précédente ; CA par jour ou par heure ; CA et marge par famille (boissons, pâtisserie & cuisine, formules, livres) ; ventes associées (boisson + pâtisserie, formules, livres) ; jour type ; affluence jour × heure les jours d'ouverture ; carte / espèces ; TVA collectée par taux ; produits vendus avec leur famille et leur marge. Source : SumUp. |
 | **Marges** | Coût de revient de chaque produit (recette d'ingrédients ou coût saisi ; pour un livre, son prix d'achat HT), coût et repère par famille, marge unitaire et sur 30 jours ; rangement des catégories de la caisse en familles ; charges fixes mensuelles et point mort ; écarts de prix entre la carte du site et la caisse (hors suppléments). |
 | **Ingrédients** | Prix d'achat HT (quantité et unité d'achat) : changer un prix met à jour toutes les recettes. |
