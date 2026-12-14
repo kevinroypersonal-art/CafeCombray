@@ -1,7 +1,9 @@
 "use strict";
 // Faux SumUp pour le développement local et les tests : des ventes plausibles, déterministes, tirées de la carte
 // (config.js), aux heures d'ouverture. Répond aux trois appels utilisés (me, transactions/history, sales) dans la
-// forme de l'API réelle (relevée le 14/12/2026 : centimes, totaux par ligne, 10 ventes par page, pagination_token). Le « Latte » est encaissé 5,00 € (la carte dit 4,80 €) pour montrer l'alerte d'écart.
+// forme de l'API réelle (relevée le 14/12/2026 : centimes, totaux par ligne, 10 ventes par page, pagination_token, catégories de
+// la caisse = rubriques de la carte, suppléments dans le total de la ligne, quelques montants libres sans catégorie).
+// Le « Latte » est encaissé 0,20 € au-dessus de la carte pour montrer l'alerte d'écart.
 const fs = require("node:fs");
 const path = require("node:path");
 const M = require("../content-model.js");
@@ -11,7 +13,7 @@ const PRODUCTS = [];
 config.menu.forEach(g => g.items.forEach(it => {
   const price = Number(it.price.replace(",", ".")) + (it.name === "Latte" ? 0.2 : 0);
   const weight = /espresso|latte|cappuccino/i.test(it.name) ? 6 : /formule|matcha latte|madeleine/i.test(it.name) ? 4 : 2;
-  PRODUCTS.push({ name: it.name, price, weight, vat: /formule|madeleine|roll|cake|granola/i.test(it.name) ? 0.1 : 0.1 });
+  PRODUCTS.push({ name: it.name, price, weight, cat: g.title, vat: 0.1, milk: /latte|cappuccino|flat|chai|chocolat/i.test(it.name) });
 }));
 const TOTAL_WEIGHT = PRODUCTS.reduce((a, p) => a + p.weight, 0);
 
@@ -44,9 +46,16 @@ function salesOf(day) {
       const lines = [];
       const count = r() < 0.6 ? 1 : r() < 0.8 ? 2 : 3;
       for (let k = 0; k < count; k++) {
-        const p = pick(r), qty = r() < 0.9 ? 1 : 2;
-        const gross = Math.round(p.price * qty * 100), net = Math.round(gross / (1 + p.vat));
-        lines.push({ id: "L" + k, type: "CATALOG", name: p.name, quantity: qty, price: { unit_amount: Math.round(p.price * 100), total_gross_amount: gross, total_net_amount: net, total_gross_amount_final: gross, total_net_amount_final: net, taxes_final: [{ percentage: p.vat * 100000 }], discounts: null } });
+        if (r() < 0.04) { // montant libre saisi en caisse, sans catégorie
+          const gross = 100 * (2 + Math.floor(r() * 8)), net = Math.round(gross / 1.1);
+          lines.push({ id: "L" + k, type: "CUSTOM", name: "", quantity: 1, categories: [], price: { unit_amount: gross, total_gross_amount: gross, total_net_amount: net, total_gross_amount_final: gross, total_net_amount_final: net, taxes_final: [{ percentage: 10000 }], discounts: null } });
+          continue;
+        }
+        const p = pick(r), qty = r() < 0.9 ? 1 : 2, extra = p.milk && r() < 0.25 ? 60 : 0; // lait végétal : + 0,60 €
+        const gross = (Math.round(p.price * 100) + extra) * qty, net = Math.round(gross / (1 + p.vat));
+        lines.push({ id: "L" + k, type: "CATALOG", name: p.name, quantity: qty, categories: [{ id: "c-" + p.cat, name: p.cat }],
+          modifiers: extra ? [{ name: "Lait végétal", unit_amount: extra, quantity: qty }] : null,
+          price: { unit_amount: Math.round(p.price * 100), total_gross_amount: gross, total_net_amount: net, total_gross_amount_final: gross, total_net_amount_final: net, taxes_final: [{ percentage: p.vat * 100000 }], discounts: null } });
       }
       const gross = lines.reduce((a, l) => a + l.price.total_gross_amount_final, 0);
       const card = r() < 0.85;

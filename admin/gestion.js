@@ -140,9 +140,16 @@
   function previousSummary(p) {
     var days = G.days;
     if (p.partial && p.from === p.to) {
-      var hour = new Date().toLocaleString("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", hourCycle: "h23" });
+      // Heures révolues entières, et l'heure en cours au prorata des minutes écoulées.
+      var parts = new Date().toLocaleString("en-GB", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).split(":");
+      var hour = +parts[0], frac = +parts[1] / 60;
       var d = days[p.prevFrom], cut = { ca: 0, refunds: 0, tickets: 0, hours: {}, types: {} };
-      if (d) Object.keys(d.hours).forEach(function (k) { if (+k <= +hour) { cut.ca += d.hours[k][0]; cut.tickets += d.hours[k][1]; cut.hours[k] = d.hours[k]; } });
+      if (d) Object.keys(d.hours).forEach(function (k) {
+        var f = +k < hour ? 1 : +k === hour ? frac : 0;
+        if (!f) return;
+        var x = [Math.round(d.hours[k][0] * f), Math.round(d.hours[k][1] * f)];
+        cut.ca += x[0]; cut.tickets += x[1]; cut.hours[k] = x;
+      });
       var fake = {}; fake[p.prevFrom] = cut;
       return SM.summarize(fake, p.prevFrom, p.prevTo);
     }
@@ -160,7 +167,7 @@
   /** Barres verticales : [{ label, value, title, muted }]. */
   function bars(items, o) {
     o = o || {};
-    var W = 720, H = 200, pad = 22, L = 56, max = Math.max.apply(null, items.map(function (x) { return x.value; }).concat([1]));
+    var W = o.width || 720, H = 200, pad = 22, L = 56, max = Math.max.apply(null, items.map(function (x) { return x.value; }).concat([1]));
     if (max <= 1) return h("p", { class: "empty" }, "Aucune vente sur cette période.");
     var bw = (W - L) / items.length, chart = svg("svg", { viewBox: "0 0 " + W + " " + (H + pad), class: "chart", role: "img", "aria-label": o.label || "" });
     [0.5, 1].forEach(function (f) {
@@ -198,7 +205,7 @@
 
   function menuPrices() {
     var out = {};
-    (A.S.content ? A.S.content.menu : []).forEach(function (g) { g.items.forEach(function (it) { out[SM.productKey(it.name)] = { name: it.name, price: Number(String(it.price).replace(",", ".")) }; }); });
+    (A.S.content ? A.S.content.menu : []).forEach(function (g) { g.items.forEach(function (it) { out[SM.productKey(it.name)] = { name: it.name, cat: g.title, price: Number(String(it.price).replace(",", ".")) }; }); });
     return out;
   }
   function basis() {
@@ -209,16 +216,64 @@
   function productRows() {
     var b = basis(), menu = menuPrices(), seen = {}, list = b.productList.slice();
     list.forEach(function (p) { seen[p.key] = true; });
-    Object.keys(menu).forEach(function (k) { if (!seen[k]) { seen[k] = true; list.push({ key: k, name: menu[k].name, qty: 0, ttc: 0, ht: 0 }); } });
+    Object.keys(menu).forEach(function (k) { if (!seen[k]) { seen[k] = true; list.push({ key: k, name: menu[k].name, cat: menu[k].cat, qty: 0, ttc: 0, ht: 0 }); } });
     Object.keys((G.margins && G.margins.products) || {}).forEach(function (k) { if (!seen[k]) { seen[k] = true; list.push({ key: k, name: G.margins.products[k].name, qty: 0, ttc: 0, ht: 0 }); } });
     var rows = SM.marginRows(list, G.margins || {});
     rows.forEach(function (r) {
       var m = menu[r.key];
+      r.family = SM.familyOf(r.cat || (m && m.cat), families());
       r.menuPrice = m ? m.price : null;
       if (!r.qty && m) { r.unitTtc = m.price; r.unitHt = m.price / (1 + (G.margins ? G.margins.vat : 10) / 100); if (r.cost != null) { r.unitMargin = r.unitHt - r.cost; r.foodCost = r.cost / r.unitHt; } }
-      r.priceGap = m && r.qty ? Math.abs(r.unitTtc - m.price) >= 0.1 : false;
+      // Écart carte / caisse sur le prix catalogue (sans suppléments ni remises) quand la caisse le donne.
+      var till = r.unitBase != null ? r.unitBase : r.unitTtc;
+      r.tillPrice = till;
+      r.priceGap = m && r.qty ? Math.abs(till - m.price) >= 0.1 : false;
     });
     return { rows: rows, basis: b };
+  }
+
+  function families() { return (G.margins && G.margins.families) || {}; }
+  function famLabel(id) { return SM.FAMILY[id].label; }
+
+  /**
+   * CA HT d'une synthèse : l'encaissé (net des remboursements) × la part HT des ventes lues (mélange des taux
+   * de TVA). Juste même si le détail ne couvre qu'une partie des jours. null si aucune vente détaillée.
+   */
+  function caHt(s) {
+    var v = s.detail.vat, ht = 0, ttc = 0;
+    Object.keys(v).forEach(function (k) { ht += v[k].ht; ttc += v[k].ttc; });
+    if (!ttc) { ht = s.productHt; ttc = s.productTtc; }
+    return ttc ? Math.round(s.ca * ht / ttc) : s.ca === 0 ? 0 : null; // rien d'encaissé : 0 € HT, sans estimation
+  }
+
+  /** Catégories de caisse vues sur la période de référence (et rubriques de la carte). */
+  function tillCategories(b) {
+    var seen = {};
+    Object.keys(b.detail.cats).forEach(function (c) { seen[c] = (seen[c] || 0) + b.detail.cats[c]; });
+    b.productList.forEach(function (p) { if (p.cat && !seen[p.cat]) seen[p.cat] = 0; });
+    delete seen[SM.NO_CAT]; delete seen["Montant libre"];
+    return Object.keys(seen).sort(function (x, y) { return seen[y] - seen[x]; });
+  }
+
+  /**
+   * Point mort du mois : charges fixes ÷ taux de marge brute mesuré (30 derniers jours, produits chiffrés).
+   * Renvoie null si les charges ou le taux manquent.
+   */
+  function breakEven() {
+    var m = G.margins;
+    if (!m || !(m.fixedMonthly > 0) || !G.have) return null;
+    var tot = SM.marginTotals(productRows().rows.filter(function (r) { return r.qty > 0; })), rate = tot.rate;
+    // Un taux mesuré sur trop peu de produits chiffrés donnerait un point mort trompeur.
+    if (!(rate > 0) || tot.coverage < 0.6) return { missingRate: true, coverage: tot.coverage };
+    var t = A.today(), first = t.slice(0, 8) + "01", ms = SM.summarize(G.days, first, t);
+    // Objectif toujours calculable ; l'avancement est inconnu si le mois a des ventes mais aucun détail lu encore.
+    var target = Math.round(m.fixedMonthly * 100 / rate), done = caHt(ms);
+    if (done == null && !(ms.ca || ms.refunds || ms.tickets)) done = 0;
+    var end = SM.addDays(SM.addDays(first, 32).slice(0, 8) + "01", -1), openLeft = 0;
+    // Jours d'ouverture restants, sans aujourd'hui : ses ventes sont déjà dans `done`.
+    for (var d = SM.addDays(t, 1); d <= end; d = SM.addDays(d, 1)) if (!A.S.content || CM.hoursOn(A.S.content, d)) openLeft++;
+    var left = done == null ? null : Math.max(0, target - done);
+    return { target: target, done: done, rate: rate, coverage: tot.coverage, left: left, openLeft: openLeft, perDay: left != null && openLeft ? left / openLeft : null };
   }
 
   /* ── Accueil : statistique et « À faire » ───────────── */
@@ -227,9 +282,14 @@
     if (!G.status || !G.status.configured || !G.status.lastRunAt) return [];
     var t = A.today(), p = period("jour"), now = SM.summarize(G.days, t, t), before = previousSummary(p);
     var y = SM.addDays(t, -1), yesterday = SM.summarize(G.days, y, y);
-    var hint = now.tickets && before.ca ? h("span", null, A.plural(now.tickets, "ticket", "tickets") + " · ", deltaNode(now.ca, before.ca, p.vs))
-      : now.tickets ? A.plural(now.tickets, "ticket", "tickets") : "Hier : " + euros(yesterday.ca) + ", " + A.plural(yesterday.tickets, "ticket", "tickets");
-    return [{ label: "Ventes aujourd'hui", value: euros(now.ca), hint: hint }];
+    var cash = now.types.CASH ? " · dont espèces " + euros(now.types.CASH, 2) : "";
+    var hint = now.tickets && before.ca ? h("span", null, A.plural(now.tickets, "ticket", "tickets") + cash + " · ", deltaNode(now.ca, before.ca, p.vs))
+      : now.tickets ? A.plural(now.tickets, "ticket", "tickets") + cash : "Hier : " + euros(yesterday.ca) + ", " + A.plural(yesterday.tickets, "ticket", "tickets");
+    var out = [{ label: "Ventes aujourd'hui", value: euros(now.ca), hint: hint }];
+    var be = breakEven();
+    if (be && !be.missingRate && be.done != null) out.push({ label: "Point mort du mois (HT estimé)", value: euros(be.done) + " / " + euros(be.target),
+      hint: be.left ? "Encore " + euros(be.left) + (be.perDay != null ? ", soit " + euros(be.perDay) + " par jour d'ouverture restant après aujourd'hui" : "") : "Atteint : chaque vente de plus est du résultat." });
+    return out;
   });
 
   A.HOOKS.todos.push(function () {
@@ -250,18 +310,30 @@
     }
     var gaps = sold.filter(function (r) { return r.priceGap; });
     if (gaps.length) out.push({ level: "warn", title: "Prix différents entre la carte du site et la caisse",
-      text: gaps.slice(0, 3).map(function (r) { return r.name + " : carte " + eur2(r.menuPrice) + ", caisse " + eur2(r.unitTtc); }).join(" · "),
+      text: gaps.slice(0, 3).map(function (r) { return r.name + " : carte " + eur2(r.menuPrice) + ", caisse " + eur2(r.tillPrice); }).join(" · "),
       actions: [{ label: "Corriger la carte", go: "carte" }] });
-    var high = sold.filter(function (r) { return SM.foodCostLevel(r.foodCost) === "high"; });
-    if (high.length) out.push({ level: "info", title: A.plural(high.length, "produit au coût matière élevé", "produits au coût matière élevé") + " (plus de 35 %)",
+    var high = sold.filter(function (r) { return SM.foodCostLevel(r.foodCost, r.family) === "high"; });
+    if (high.length) out.push({ level: "info", title: A.plural(high.length, "produit au coût élevé pour sa famille", "produits au coût élevé pour leur famille"),
       text: high.slice(0, 4).map(function (r) { return r.name + " " + pct(r.foodCost); }).join(" · ") + ". Revoir le prix, la portion ou le fournisseur ?",
       actions: [{ label: "Voir les marges", go: "marges" }] });
+    var b = pr.basis;
+    var unsorted = tillCategories(b).filter(function (c) { return !families()[c] && SM.guessFamily(c) === "autre"; });
+    if (unsorted.length) out.push({ level: "warn", title: A.plural(unsorted.length, "catégorie de caisse à ranger", "catégories de caisse à ranger"),
+      text: unsorted.slice(0, 4).join(", ") + " : choisissez sa famille (boissons, pâtisserie, livres…) pour des marges justes.", actions: [{ label: "Ranger", go: "marges" }] });
+    if (b.productTtc && b.customTtc / b.productTtc > 0.03) out.push({ level: "warn", title: "Montants libres : " + pct(b.customTtc / b.productTtc) + " des ventes",
+      text: euros(b.customTtc) + " encaissés en « montant libre » sur " + BASIS_DAYS + " jours : ni produit, ni coût, ni marge. Mieux vaut créer les produits dans la caisse SumUp.", actions: [{ label: "Voir les ventes", go: "ventes" }] });
+    // Rapprochement des deux sources SumUp sur 7 jours lus : produits vendus (avant remboursements) et encaissements.
+    var t = A.today(), w = SM.summarize(G.days, SM.addDays(t, -7), SM.addDays(t, -1)), paid = w.ca + w.refunds;
+    if (w.productDays === 7 && (paid > 5000 || w.productTtc > 5000) && Math.abs(w.productTtc - paid) / Math.max(paid, w.productTtc) > 0.03) out.push({ level: "info", title: "Produits et encaissements ne concordent pas",
+      text: "Sur 7 jours : " + euros(w.productTtc) + " de produits vendus pour " + euros(paid) + " encaissés. Pourboires, ventes non clôturées, remise ou lecture incomplète ? Actualisez les ventes ; si l'écart reste, vérifiez dans SumUp.",
+      actions: [{ label: "Actualiser", run: function () { syncNow(false); } }] });
     return out;
   });
 
   A.HOOKS.counts.push(function () {
     if (!G.margins || !G.have) return {};
-    var missing = productRows().rows.filter(function (r) { return r.qty > 0 && r.cost == null; }).length;
+    var pr = productRows(), missing = pr.rows.filter(function (r) { return r.qty > 0 && r.cost == null; }).length;
+    missing += tillCategories(pr.basis).filter(function (c) { return !families()[c] && SM.guessFamily(c) === "autre"; }).length;
     return missing ? { marges: missing } : {};
   });
 
@@ -312,51 +384,90 @@
       if (!G.loading) ensureDays(need, A.today()).then(A.render);
       return [head("Ventes", null, h("div", { class: "head-actions" }, syncLine(), syncButton())), h("p", { class: "muted" }, "Chargement des chiffres…")];
     }
-    var s = SM.summarize(G.days, p.from, p.to), b = previousSummary(p);
+    var s = SM.summarize(G.days, p.from, p.to), b = previousSummary(p), fams = families();
     var rows = SM.marginRows(s.productList, G.margins || {}), totals = SM.marginTotals(rows);
+    rows.forEach(function (r) { r.family = SM.familyOf(r.cat, fams); });
+    var famRows = SM.familyRows(rows, fams);
     var single = p.from === p.to;
     var typesTotal = Object.keys(s.types).reduce(function (a, k) { return a + s.types[k]; }, 0);
+    var ht = caHt(s), htBefore = caHt(b), hasProducts = ht != null;
+    var dt = s.detail, perTicket = dt.sales ? dt.items / dt.sales : null, perTicketBefore = b.detail.sales ? b.detail.items / b.detail.sales : null;
 
     return [
       head("Ventes", null, h("div", { class: "head-actions" }, syncLine(), syncButton())),
       G.error && h("div", { class: "alert alert--error" }, G.error),
+      G.status.phase === "produits" && h("div", { class: "alert alert--info" }, "Lecture du détail des ventes en cours : familles, ventes associées et TVA peuvent être incomplets d'ici la fin."),
       h("div", { class: "chips", role: "group", "aria-label": "Période" }, PERIODS.map(function (x) {
         return h("button", { type: "button", class: "chip" + (x.id === G.period ? " is-on" : ""), "aria-pressed": x.id === G.period ? "true" : "false", onclick: function () { G.period = x.id; A.render(); } }, x.label);
       })),
       h("p", { class: "small muted", style: "margin:.5rem 0 1rem" }, single ? A.cap(dayLabel(p.from)) : "Du " + dayLabel(p.from) + " au " + dayLabel(p.to), " · ", p.vs.replace(/^vs /, "comparé à : ")),
       h("div", { class: "stats" },
-        statBox("Chiffre d'affaires TTC", euros(s.ca), deltaNode(s.ca, b.ca)),
-        statBox("Tickets", s.tickets.toLocaleString("fr-FR"), deltaNode(s.tickets, b.tickets)),
-        statBox("Panier moyen", euros(s.basket, 2), deltaNode(s.basket, b.basket)),
-        statBox("Marge brute estimée HT", totals.rate == null ? "—" : euros(totals.margin),
-          totals.rate == null ? (rows.length ? "Renseignez les coûts dans Marges" : "Pas de détail produit") : "Coût matière " + pct(1 - totals.rate) + " · sur " + pct(totals.coverage) + " du CA")),
+        // HT : comparable d'un mois à l'autre quel que soit le mélange de TVA (5,5 %, 10 %, 20 %).
+        hasProducts && !(p.partial && single) ? statBox("Chiffre d'affaires HT (estimé)", h("span", { title: "Encaissé TTC, net des remboursements, × part HT des ventes de la période (mélange des taux de TVA). Les remboursements ne disent pas leur taux : léger écart possible." }, "≈ " + euros(ht)), h("span", null, "TTC " + euros(s.ca) + " · ", deltaNode(ht, htBefore || 0)))
+          : statBox("Chiffre d'affaires TTC", euros(s.ca), h("span", null, hasProducts ? h("span", { title: "Estimé : encaissé × part HT des ventes" }, "HT ≈ " + euros(ht) + " · ") : "", deltaNode(s.ca, b.ca))),
+        statBox("Tickets", s.tickets.toLocaleString("fr-FR"), single ? deltaNode(s.tickets, b.tickets) : h("span", null, s.openDays ? Math.round(s.tickets / s.openDays) + " par jour ouvert · " : "", deltaNode(s.tickets, b.tickets))),
+        statBox("Panier moyen TTC", euros(s.basket, 2), h("span", null, perTicket != null ? perTicket.toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " article" + (perTicket >= 2 ? "s" : "") + " par ticket · " : "", deltaNode(s.basket, b.basket))),
+        statBox("Marge brute HT", totals.rate == null ? "—" : euros(totals.margin),
+          totals.rate == null ? (rows.length ? "Renseignez les coûts dans Marges" : "Pas de détail produit") : "Taux " + pct(totals.rate) + " · chiffré sur " + pct(totals.coverage) + " du CA")),
       h("div", { class: "card" }, h("h2", null, single ? "Chiffre d'affaires par heure" : "Chiffre d'affaires par jour"),
         single ? bars(s.byHour.map(function (x, hr) { return { label: hr + "h", value: x[0], title: hr + "h : " + euros(x[0]) + " · " + x[1] + " tickets" }; }).filter(function (x, hr) { return hr >= 7 && hr <= 20; }), { label: "Chiffre d'affaires par heure" })
           : bars(s.byDay.map(function (d) { return { label: shortDay(d.day), value: d.ca, muted: !d.tickets, title: A.cap(dayLabel(d.day)) + " : " + euros(d.ca) + " · " + d.tickets + " tickets" }; }), { label: "Chiffre d'affaires par jour" })),
+      famRows.length ? h("div", { class: "grid2" },
+        h("div", { class: "card" }, h("h2", null, "Par famille"),
+          h("p", { class: "small muted" }, "Ce qui fait le chiffre, et ce qui fait la marge. Familles réglables dans ", h("a", { href: "#marges" }, "Marges"), "."),
+          h("div", { class: "table-wrap" }, h("table", { class: "data" },
+            h("thead", null, h("tr", null, h("th", null, "Famille"), h("th", { class: "num" }, "CA HT"), h("th", { class: "num" }, "Part"), h("th", { class: "num" }, "Marge HT"), h("th", { class: "num" }, "Taux"))),
+            h("tbody", null, famRows.map(function (f) {
+              return h("tr", null, h("td", null, f.label), h("td", { class: "num" }, euros(f.ht)), h("td", { class: "num muted" }, pct(s.productHt ? f.ht / s.productHt : 0)),
+                h("td", { class: "num" }, f.rate == null ? h("a", { href: "#marges", class: "small" }, "coûts ?") : euros(f.margin)),
+                h("td", { class: "num" }, f.rate == null ? "—" : h("span", { title: "Chiffré sur " + pct(f.coverage) + " du CA de la famille" }, pct(f.rate))));
+            })))),
+          s.customTtc ? h("p", { class: "small muted" }, "Dont montants libres (hors catalogue) : " + euros(s.customTtc) + " TTC, " + pct(s.productTtc ? s.customTtc / s.productTtc : 0) + " des ventes.") : null),
+        h("div", { class: "card" }, h("h2", null, "Ventes associées"),
+          !dt.sales ? h("p", { class: "empty" }, "Détail par ticket pas encore lu pour cette période.") : h("ul", { class: "split-list" },
+            attachLine("Boisson + pâtisserie ou cuisine", SM.attach(dt, fams, "boissons", "cuisine"), dt.sales, SM.attach(b.detail, fams, "boissons", "cuisine"), b.detail.sales),
+            attachLine("Tickets avec une formule", SM.salesWith(dt, fams, "formules"), dt.sales, SM.salesWith(b.detail, fams, "formules"), b.detail.sales),
+            SM.salesWith(dt, fams, "livres") ? attachLine("Tickets avec un livre", SM.salesWith(dt, fams, "livres"), dt.sales, SM.salesWith(b.detail, fams, "livres"), b.detail.sales) : null,
+            h("li", null, h("span", null, "Articles par ticket"), h("b", null, perTicket.toLocaleString("fr-FR", { maximumFractionDigits: 2 })), deltaNode(perTicket, perTicketBefore))),
+          dt.sales ? h("p", { class: "small muted" }, "Part des tickets. Le levier le plus direct sur le panier moyen : proposer la pâtisserie avec le café.") : null)) : null,
       h("div", { class: "grid2" },
-        !single && h("div", { class: "card" }, h("h2", null, "Affluence"), h("p", { class: "small muted" }, "Tickets moyens par heure, selon le jour de la semaine : utile pour caler les plannings."), heatmap(s.grid)),
+        !single && h("div", { class: "card" }, h("h2", null, "Jour type"),
+          h("p", { class: "small muted" }, "Chiffre d'affaires TTC moyen par jour d'ouverture, selon le jour de la semaine."),
+          bars(s.byWeekday.map(function (w, i) { return { label: CM.DAYS[i].slice(0, 3), value: w.days ? Math.round(w.ca / w.days) : 0, muted: !w.days, title: A.cap(CM.DAYS[i]) + " : " + (w.days ? euros(w.ca / w.days) + " en moyenne sur " + A.plural(w.days, "jour", "jours") + " · " + Math.round(w.tickets / w.days) + " tickets" : "pas ouvert sur la période") }; }), { label: "Chiffre d'affaires moyen par jour de semaine", width: 400 })),
+        !single && h("div", { class: "card" }, h("h2", null, "Affluence"), h("p", { class: "small muted" }, "Tickets moyens par heure, les jours d'ouverture : utile pour caler les plannings."), heatmap(s.grid)),
         h("div", { class: "card" }, h("h2", null, "Encaissements"),
           typesTotal ? h("ul", { class: "split-list" }, Object.keys(s.types).sort(function (x, y) { return s.types[y] - s.types[x]; }).map(function (k) {
-            return h("li", null, h("span", null, TYPE_LABELS[k] || k), h("b", null, euros(s.types[k])), h("span", { class: "muted" }, pct(s.types[k] / typesTotal)));
+            return h("li", null, h("span", null, TYPE_LABELS[k] || k), h("b", null, euros(s.types[k], k === "CASH" ? 2 : 0)), h("span", { class: "muted" }, pct(s.types[k] / typesTotal)));
           })) : h("p", { class: "empty" }, "Aucun encaissement."),
           s.refunds ? h("p", { class: "small muted" }, "Remboursements : " + euros(s.refunds, 2)) : null,
+          Object.keys(dt.vat).length ? h("div", null, h("h3", { class: "small", style: "margin:1rem 0 .3rem" }, "TVA collectée"),
+            h("ul", { class: "split-list" }, Object.keys(dt.vat).sort(function (x, y) { return parseFloat(y) - parseFloat(x); }).map(function (k) {
+              var v = dt.vat[k];
+              return h("li", null, h("span", null, (k === "?" ? "Taux inconnu" : k.replace(".", ",") + " %"), h("span", { class: "muted small" }, " · base " + euros(v.ht) + " HT")), h("b", null, euros(v.ttc - v.ht, 2)));
+            })), h("p", { class: "small muted" }, "D'après les ventes (avant remboursements)."))
+            : null,
           s.missingDays ? h("p", { class: "small muted" }, A.plural(s.missingDays, "jour", "jours") + " de la période pas encore lus.") : null)),
       h("div", { class: "card" }, h("h2", null, "Produits vendus"),
         !rows.length ? h("p", { class: "empty" }, s.productDays ? "Aucun produit sur la période." : "Le détail des produits n'est pas encore lu pour cette période.") :
           h("div", { class: "table-wrap" }, h("table", { class: "data" },
-            h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Qté"), h("th", { class: "num" }, "CA TTC"), h("th", { class: "num" }, "Part"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge HT"))),
+            h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", null, "Famille"), h("th", { class: "num" }, "Qté"), h("th", { class: "num" }, "CA TTC"), h("th", { class: "num" }, "Part"), h("th", { class: "num" }, "Coût / prix HT"), h("th", { class: "num" }, "Marge HT"))),
             h("tbody", null, rows.map(function (r) {
-              return h("tr", null, h("td", null, r.name), h("td", { class: "num" }, r.qty.toLocaleString("fr-FR")), h("td", { class: "num" }, euros(r.ttc)), h("td", { class: "num muted" }, pct(s.ca ? r.ttc / s.ca : 0, 1)),
-                h("td", { class: "num" }, foodCostTag(r.foodCost)), h("td", { class: "num" }, r.margin == null ? h("a", { href: "#marges", class: "small" }, "coût ?") : euros(r.margin)));
+              return h("tr", null, h("td", null, r.name), h("td", { class: "small muted" }, famLabel(r.family)), h("td", { class: "num" }, r.qty.toLocaleString("fr-FR")), h("td", { class: "num" }, euros(r.ttc)), h("td", { class: "num muted" }, pct(s.productTtc ? r.ttc / s.productTtc : 0, 1)),
+                h("td", { class: "num" }, foodCostTag(r.foodCost, r.family)), h("td", { class: "num" }, r.margin == null ? h("a", { href: "#marges", class: "small" }, "coût ?") : euros(r.margin)));
             })))))
     ];
   };
 
+  function attachLine(label, n, total, nBefore, totalBefore) {
+    var r = total ? n / total : 0, rb = totalBefore ? nBefore / totalBefore : null;
+    return h("li", null, h("span", null, label), h("b", null, pct(r)), rb == null ? h("span", { class: "muted" }, "") : h("span", { class: r - rb >= 0.005 ? "up" : r - rb <= -0.005 ? "down" : "muted" }, (r - rb >= 0 ? "+" : "") + Math.round((r - rb) * 100) + " pt"));
+  }
+
   function statBox(label, value, hint) {
     return h("div", { class: "stat" }, h("div", { class: "stat__label" }, label), h("div", { class: "stat__value" }, value), hint && h("div", { class: "stat__hint" }, hint));
   }
-  function foodCostTag(r) {
-    var lvl = SM.foodCostLevel(r);
+  function foodCostTag(r, family) {
+    var lvl = SM.foodCostLevel(r, family);
     return lvl ? h("span", { class: "fc fc--" + lvl }, pct(r)) : h("span", { class: "muted" }, "—");
   }
 
@@ -374,14 +485,23 @@
         button("Annuler", function () { G.margins = JSON.parse(G.marginsSaved); G.saveErrors = null; A.render(); }),
         button(G.saving ? "Enregistrement…" : "Enregistrer", saveMargins, { cls: "btn--gold", disabled: G.saving || !marginsDirty() })));
   }
-  function edited(full) { if (full) A.render(); else { var bar = document.querySelector(".savebar"), next = saveBar(); if (bar && next) bar.replaceWith(next); else if (!bar && next) A.render(); } }
+  // Pendant la saisie, seule la barre d'enregistrement change : pas de nouveau rendu de la page (le champ garderait
+  // mal le focus, et le « change » au départ du champ relancerait un rendu en plein rendu).
+  function edited(full) {
+    if (full) { A.render(); return; }
+    var bar = document.querySelector(".savebar"), next = saveBar(), headEl = document.querySelector(".page__head");
+    if (bar && next) bar.replaceWith(next);
+    else if (bar) bar.remove();
+    else if (next && headEl) headEl.after(next);
+  }
 
   A.VIEWS.marges = function () {
-    var title = "Marges", sub = "Coût de revient de chaque produit, par recette (ingrédients) ou saisi directement. Prix et quantités : caisse SumUp, " + BASIS_DAYS + " derniers jours.";
+    var title = "Marges", sub = "Coût de revient de chaque produit (recette ou coût d'achat, pour un livre son prix d'achat HT), familles et charges fixes. Prix et quantités : caisse SumUp, " + BASIS_DAYS + " derniers jours.";
     var guard = marginsGuard(title, sub);
     if (guard) return guard;
     var m = G.margins, pr = productRows(), rows = pr.rows;
     var sold = rows.filter(function (r) { return r.qty > 0; }), totals = SM.marginTotals(sold);
+    var famRows = SM.familyRows(sold, m.families), cats = tillCategories(pr.basis), be = breakEven();
     var ings = {}; m.ingredients.forEach(function (i) { ings[i.id] = i; });
 
     function entry(key, name) { return m.products[key] || (m.products[key] = { name: name, cost: null, recipe: [] }); }
@@ -391,9 +511,31 @@
       saveBar(),
       h("div", { class: "stats" },
         statBox("Marge brute HT (" + BASIS_DAYS + " j)", totals.rate == null ? "—" : euros(totals.margin), totals.rate == null ? null : "Taux de marge " + pct(totals.rate)),
-        statBox("Coût matière moyen", totals.rate == null ? "—" : pct(1 - totals.rate), "Repère café : 25 à 30 %"),
+        statBox("Charges fixes / mois", h("label", { class: "inline-input" }, h("input", { inputmode: "decimal", value: m.fixedMonthly != null ? String(m.fixedMonthly).replace(".", ",") : "", placeholder: "0", style: "max-width:7rem", "aria-label": "Charges fixes mensuelles HT en euros",
+            oninput: function (e) { var v = e.target.value.replace(/\s/g, "").replace(",", "."); m.fixedMonthly = v === "" ? null : v; edited(false); }, onchange: function () { A.render(); } }), " € HT"),
+          be && !be.missingRate ? "Point mort : " + euros(be.target) + " HT par mois (taux de marge " + pct(be.rate) + ")"
+            : be && be.missingRate ? "Point mort calculé quand 60 % du CA est chiffré (" + pct(be.coverage) + " aujourd'hui)" : "Loyer, salaires chargés, énergie, abonnements…"),
         statBox("Couverture", pct(totals.coverage), totals.missing ? A.plural(totals.missing, "produit vendu sans coût", "produits vendus sans coût") : "Tous les produits vendus sont chiffrés"),
         statBox("TVA par défaut", h("label", { class: "inline-input" }, h("input", { type: "number", min: 0, max: 30, step: 0.1, value: m.vat, "aria-label": "TVA par défaut en %", oninput: function (e) { m.vat = Number(e.target.value); edited(false); } }), " %"), "Si la caisse ne la précise pas")),
+      h("div", { class: "grid2" },
+        h("div", { class: "card" }, h("h2", null, "Marge par famille"),
+          !famRows.length ? h("p", { class: "empty" }, "Pas encore de ventes lues.") : h("div", { class: "table-wrap" }, h("table", { class: "data" },
+            h("thead", null, h("tr", null, h("th", null, "Famille"), h("th", { class: "num" }, "CA HT"), h("th", { class: "num" }, "Marge HT"), h("th", { class: "num" }, "Coût moyen"), h("th", { class: "num" }, "Repère"))),
+            h("tbody", null, famRows.map(function (f) {
+              var c = SM.FAMILY[f.id].cost;
+              return h("tr", null, h("td", null, f.label, f.missing ? h("span", { class: "muted small" }, " · " + f.missing + " sans coût") : null), h("td", { class: "num" }, euros(f.ht)),
+                h("td", { class: "num" }, f.rate == null ? "—" : euros(f.margin)), h("td", { class: "num" }, f.rate == null ? "—" : foodCostTag(1 - f.rate, f.id)),
+                h("td", { class: "num small muted" }, "≤ " + pct(c[0])));
+            })))),
+          h("p", { class: "small muted" }, "Coût moyen : part du prix HT. Le repère dépend de la famille : un livre se revend avec 30 à 36 % de marge, une boisson bien plus.")),
+        h("div", { class: "card" }, h("h2", null, "Catégories de la caisse"),
+          !cats.length ? h("p", { class: "empty" }, "Aucune catégorie lue dans SumUp pour l'instant.") : h("ul", { class: "split-list" }, cats.map(function (c) {
+            var set = m.families[c], cur = SM.familyOf(c, m.families);
+            return h("li", null, h("span", null, c), h("select", { "aria-label": "Famille de " + c, onchange: function (e) { m.families[c] = e.target.value; edited(true); } },
+              SM.FAMILIES.map(function (f) { return h("option", { value: f.id, selected: f.id === cur }, f.label); })),
+              h("span", { class: "muted small" }, set ? "" : cur === "autre" ? "à ranger" : "deviné"));
+          })),
+          h("p", { class: "small muted" }, "Les catégories viennent des produits de la caisse SumUp. Les montants libres sont toujours dans « Autre »."))),
       !m.ingredients.length && h("div", { class: "alert alert--info" }, "Astuce : créez d'abord vos ingrédients (onglet ", h("a", { href: "#ingredients" }, "Ingrédients"), ") pour calculer les coûts par recette ; sinon saisissez un coût par produit."),
       h("div", { class: "card" }, h("div", { class: "table-wrap" }, h("table", { class: "data data--margins" },
         h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Prix TTC"), h("th", { class: "num" }, "Coût HT"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge / unité HT"), h("th", { class: "num" }, "Vendus"), h("th", { class: "num" }, "Marge " + BASIS_DAYS + " j"), h("th"))),
@@ -404,10 +546,10 @@
                 oninput: function (ev) { var v = ev.target.value.trim(); var x = entry(r.key, r.name); x.cost = v === "" ? null : v.replace(",", "."); edited(false); },
                 onchange: function () { A.render(); } });
           var main = h("tr", { class: isOpen ? "is-open" : "" },
-            h("td", null, r.name, r.priceGap && h("span", { class: "tag tag--warn", title: "Prix moyen encaissé " + eur2(r.unitTtc) }, "carte " + eur2(r.menuPrice)), !r.qty && h("span", { class: "muted small" }, r.menuPrice != null ? " · pas vendu" : "")),
+            h("td", null, r.name, h("span", { class: "muted small" }, " · " + famLabel(r.family)), r.priceGap && h("span", { class: "tag tag--warn", title: "Prix catalogue moyen en caisse " + eur2(r.tillPrice) + " (hors suppléments)" }, "carte " + eur2(r.menuPrice)), !r.qty && h("span", { class: "muted small" }, r.menuPrice != null ? " · pas vendu" : "")),
             h("td", { class: "num" }, r.unitTtc ? eur2(r.unitTtc) : "—"),
             h("td", { class: "num" }, costCell),
-            h("td", { class: "num" }, foodCostTag(r.foodCost)),
+            h("td", { class: "num" }, foodCostTag(r.foodCost, r.family)),
             h("td", { class: "num" }, r.unitMargin == null ? "—" : eur2(r.unitMargin)),
             h("td", { class: "num" }, r.qty ? r.qty.toLocaleString("fr-FR") : "—"),
             h("td", { class: "num" }, r.margin == null ? "—" : euros(r.margin)),

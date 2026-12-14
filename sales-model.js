@@ -64,35 +64,79 @@
     return days;
   }
 
-  /** Ajoute les lignes d'une vente (items normalisés : { name, qty, ttc (€), ht (€) ou vat (0.1) }) aux produits d'un jour. */
+  /** HT d'une ligne en centimes : donné par la caisse, sinon déduit de la TVA. */
+  function lineHt(it, defaultVat) {
+    var vat = it.vat != null ? it.vat : defaultVat;
+    return it.ht != null ? cents(it.ht) : Math.round(cents(it.ttc) / (1 + vat));
+  }
+
+  /**
+   * Ajoute les lignes d'une vente aux produits d'un jour. Lignes normalisées :
+   * { name, qty, ttc (€), ht (€) ou vat (0.1), cat (catégorie caisse), base (€, prix catalogue sans suppléments) }.
+   * Produit : { name, qty, ttc, ht, cat?, base?, baseQty? } ; base / baseQty = prix catalogue moyen (centimes).
+   */
   function addItems(products, items, defaultVat) {
     items.forEach(function (it) {
       if (!it.name) return;
       var key = productKey(it.name);
       var p = products[key] || (products[key] = { name: it.name, qty: 0, ttc: 0, ht: 0 });
-      var vat = it.vat != null ? it.vat : defaultVat;
-      var ttc = cents(it.ttc);
       p.qty += it.qty;
-      p.ttc += ttc;
-      p.ht += it.ht != null ? cents(it.ht) : Math.round(ttc / (1 + vat));
+      p.ttc += cents(it.ttc);
+      p.ht += lineHt(it, defaultVat);
+      if (it.cat) p.cat = it.cat;
+      if (it.base != null) { p.base = (p.base || 0) + cents(it.base); p.baseQty = (p.baseQty || 0) + it.qty; }
     });
     return products;
+  }
+
+  var NO_CAT = "Sans catégorie";
+  function emptyDetail() { return { sales: 0, items: 0, cats: {}, combos: {}, vat: {} }; }
+
+  /**
+   * Chiffres par vente d'un jour (pour le panier et les ventes associées) : nombre de ventes, d'articles,
+   * ventes contenant chaque catégorie, ventes par combinaison exacte de catégories (« A|B|C », triées : une
+   * vente compte une seule fois, quel que soit le rangement des catégories en familles), et HT / TTC par taux
+   * de TVA (« 10 », « 5.5 »…).
+   */
+  function addSale(detail, items, defaultVat) {
+    var cats = {};
+    detail.sales += 1;
+    items.forEach(function (it) {
+      detail.items += it.qty;
+      cats[String(it.cat || NO_CAT).replace(/\|/g, "/")] = true;
+      var rate = it.vat != null ? it.vat : (it.ht != null ? null : defaultVat);
+      var k = rate == null ? "?" : String(Math.round(rate * 1000) / 10);
+      var v = detail.vat[k] || (detail.vat[k] = { ht: 0, ttc: 0 });
+      v.ht += lineHt(it, defaultVat); v.ttc += cents(it.ttc);
+    });
+    var list = Object.keys(cats).sort(), combo = list.join("|");
+    list.forEach(function (c) { detail.cats[c] = (detail.cats[c] || 0) + 1; });
+    detail.combos[combo] = (detail.combos[combo] || 0) + 1;
+    return detail;
+  }
+  function mergeDetail(into, d) {
+    into.sales += d.sales || 0; into.items += d.items || 0;
+    ["cats", "combos"].forEach(function (f) { Object.keys(d[f] || {}).forEach(function (k) { into[f][k] = (into[f][k] || 0) + d[f][k]; }); });
+    Object.keys(d.vat || {}).forEach(function (k) { var v = into.vat[k] || (into.vat[k] = { ht: 0, ttc: 0 }); v.ht += d.vat[k].ht; v.ttc += d.vat[k].ttc; });
+    return into;
   }
 
   /* ── Synthèse d'une période (côté administration) ── */
 
   function summarize(days, from, to) {
-    var s = { from: from, to: to, ca: 0, refunds: 0, tickets: 0, openDays: 0, byDay: [], byHour: [], grid: [], types: {}, products: {}, productDays: 0, missingDays: 0 };
+    var s = { from: from, to: to, ca: 0, refunds: 0, tickets: 0, openDays: 0, byDay: [], byHour: [], grid: [], types: {}, products: {}, productDays: 0, missingDays: 0,
+      detail: emptyDetail(), detailDays: 0, byWeekday: [] };
+    for (var wi = 0; wi < 7; wi++) s.byWeekday.push({ days: 0, ca: 0, tickets: 0 });
     for (var i = 0; i < 24; i++) s.byHour.push([0, 0]);
     for (var w = 0; w < 7; w++) { s.grid.push([]); for (var k = 0; k < 24; k++) s.grid[w].push(0); }
-    var weekdays = [0, 0, 0, 0, 0, 0, 0];
     for (var day = from; day <= to; day = addDays(day, 1)) {
       var d = days[day];
-      weekdays[weekday(day)]++;
       s.byDay.push({ day: day, ca: d ? d.ca : 0, tickets: d ? d.tickets : 0 });
       if (!d) { s.missingDays++; continue; }
       s.ca += d.ca; s.refunds += d.refunds; s.tickets += d.tickets;
-      if (d.tickets) s.openDays++;
+      // Jours ouverts (au moins un ticket) : base des moyennes par jour de semaine et de l'affluence.
+      if (d.tickets) { s.openDays++; var bw = s.byWeekday[weekday(day)]; bw.days++; bw.ca += d.ca; bw.tickets += d.tickets; }
+      if (d.detail) { s.detailDays++; mergeDetail(s.detail, d.detail); }
       Object.keys(d.hours).forEach(function (h) {
         s.byHour[h][0] += d.hours[h][0]; s.byHour[h][1] += d.hours[h][1];
         s.grid[weekday(day)][h] += d.hours[h][1];
@@ -101,15 +145,19 @@
       if (d.products) {
         s.productDays++;
         Object.keys(d.products).forEach(function (key) {
-          var p = d.products[key], q = s.products[key] || (s.products[key] = { key: key, name: p.name, qty: 0, ttc: 0, ht: 0 });
+          var p = d.products[key], q = s.products[key] || (s.products[key] = { key: key, name: p.name, qty: 0, ttc: 0, ht: 0, base: 0, baseQty: 0 });
           q.qty += p.qty; q.ttc += p.ttc; q.ht += p.ht;
+          if (p.cat) q.cat = p.cat;
+          if (p.baseQty) { q.base += p.base; q.baseQty += p.baseQty; }
         });
       }
     }
-    // Affluence moyenne : tickets par créneau, divisés par le nombre de ce jour de semaine dans la période.
-    s.grid = s.grid.map(function (row, wd) { return row.map(function (n) { return weekdays[wd] ? n / weekdays[wd] : 0; }); });
+    // Affluence moyenne : tickets par créneau, divisés par le nombre de ces jours de semaine où le café a ouvert.
+    s.grid = s.grid.map(function (row, wd) { var n = s.byWeekday[wd].days; return row.map(function (x) { return n ? x / n : 0; }); });
     s.basket = s.tickets ? Math.round(s.ca / s.tickets) : 0;
     s.productList = Object.keys(s.products).map(function (k) { return s.products[k]; }).sort(function (a, b) { return b.ttc - a.ttc; });
+    s.productTtc = 0; s.productHt = 0; s.customTtc = 0;
+    s.productList.forEach(function (p) { s.productTtc += p.ttc; s.productHt += p.ht; if (p.cat === "Montant libre") s.customTtc += p.ttc; });
     return s;
   }
 
@@ -152,7 +200,8 @@
     return productList.map(function (p) {
       var cost = costOf(entries[p.key], m.ingredients);
       var unitHt = p.qty ? p.ht / p.qty / 100 : 0;
-      var row = { key: p.key, name: p.name, qty: p.qty, ttc: p.ttc, ht: p.ht, unitTtc: p.qty ? p.ttc / p.qty / 100 : 0, unitHt: unitHt, cost: cost };
+      var row = { key: p.key, name: p.name, cat: p.cat || null, qty: p.qty, ttc: p.ttc, ht: p.ht, unitTtc: p.qty ? p.ttc / p.qty / 100 : 0, unitHt: unitHt, cost: cost,
+        unitBase: p.baseQty ? p.base / p.baseQty / 100 : null };
       if (cost != null) {
         row.unitMargin = unitHt - cost;
         row.foodCost = unitHt ? cost / unitHt : null;
@@ -172,13 +221,80 @@
     return { ht: ht, coveredHt: coveredHt, margin: margin, rate: coveredHt ? margin / coveredHt : null, coverage: ht ? coveredHt / ht : 0, missing: missing };
   }
 
-  /** Coût matière : ≤ 25 % bon, ≤ 35 % correct, au-delà à surveiller (repères usuels en café). */
-  function foodCostLevel(r) { return r == null ? null : r <= 0.25 ? "good" : r <= 0.35 ? "ok" : "high"; }
+  /**
+   * Familles de pilotage. Chaque catégorie de la caisse est rangée dans une famille (choix enregistré dans
+   * « marges », sinon deviné d'après son nom). Repères de coût (part du prix HT) : [bon, correct], au-delà élevé.
+   * Livres : coût d'achat d'un livre, la remise libraire laisse en général 30 à 36 % de marge.
+   */
+  var FAMILIES = [
+    { id: "boissons", label: "Boissons", cost: [0.22, 0.30] },
+    { id: "cuisine", label: "Pâtisserie & cuisine", cost: [0.30, 0.38] },
+    { id: "formules", label: "Formules", cost: [0.28, 0.35] },
+    { id: "livres", label: "Livres", cost: [0.67, 0.72] },
+    { id: "autre", label: "Autre", cost: [0.25, 0.35] }
+  ];
+  var FAMILY = {}; FAMILIES.forEach(function (f) { FAMILY[f.id] = f; });
+  // Mots entiers seulement (« gâteau » ne contient pas « eau ») ; dans le doute « autre », signalé « à ranger ».
+  var GUESS = [
+    ["livres", /(^| )(livres?|librairie|books?|romans?|poches?|bd)( |$)/],
+    ["formules", /(^| )(formules?|menus?|brunch)( |$)/],
+    ["cuisine", /(^| )(patisseries?|viennoiseries?|granola|sales?|sucres?|gateaux?|cookies?|cakes?|tartes?|sandwichs?|cuisine|food|desserts?|snacks?|salades?|plats?)( |$)/],
+    ["boissons", /(^| )(cafes?|thes?|matcha|chocolats?|boissons?|jus|lattes?|chai|limonades?|sodas?|eaux?|infusions?|smoothies?)( |$)/]
+  ];
+  function guessFamily(cat) {
+    var k = productKey(cat);
+    for (var i = 0; i < GUESS.length; i++) if (GUESS[i][1].test(k)) return GUESS[i][0];
+    return "autre";
+  }
+  /** Famille d'une catégorie de caisse (`families` : choix enregistrés). */
+  function familyOf(cat, families) {
+    var f = families && cat && families[cat];
+    return FAMILY[f] ? f : guessFamily(cat);
+  }
+
+  /** Niveau du coût (part du prix HT) selon la famille : good, ok, high. */
+  function foodCostLevel(r, family) {
+    if (r == null) return null;
+    var t = (FAMILY[family] || FAMILY.autre).cost;
+    return r <= t[0] ? "good" : r <= t[1] ? "ok" : "high";
+  }
+
+  /** Synthèse par famille des lignes de marge (qui portent `cat`). */
+  function familyRows(rows, families) {
+    var by = {};
+    rows.forEach(function (r) {
+      var id = familyOf(r.cat, families), f = by[id] || (by[id] = { id: id, label: FAMILY[id].label, qty: 0, ttc: 0, ht: 0, coveredHt: 0, margin: 0, missing: 0 });
+      f.qty += r.qty; f.ttc += r.ttc; f.ht += r.ht;
+      if (r.cost != null) { f.coveredHt += r.ht; f.margin += r.margin; } else if (r.qty) f.missing++;
+    });
+    return FAMILIES.map(function (f) { return by[f.id]; }).filter(Boolean).map(function (f) {
+      f.rate = f.coveredHt ? f.margin / f.coveredHt : null; f.coverage = f.ht ? f.coveredHt / f.ht : 0; return f;
+    });
+  }
+
+  /** Ventes contenant toutes les familles demandées (exact : d'après les combinaisons de catégories de chaque vente). */
+  function salesWithAll(detail, families, fams) {
+    var n = 0;
+    Object.keys(detail.combos || {}).forEach(function (k) {
+      var has = {};
+      k.split("|").forEach(function (c) { has[familyOf(c, families)] = true; });
+      if (fams.every(function (f) { return has[f]; })) n += detail.combos[k];
+    });
+    return n;
+  }
+  function attach(detail, families, a, b) { return salesWithAll(detail, families, [a, b]); }
+  function salesWith(detail, families, fam) { return salesWithAll(detail, families, [fam]); }
 
   /** Contrôle et normalise marges.json. */
   function validateMargins(input) {
     var errors = [], m = input && typeof input === "object" ? input : {};
     var vat = Number(m.vat);
+    var fixed = m.fixedMonthly === "" || m.fixedMonthly == null ? null : Number(String(m.fixedMonthly).replace(",", "."));
+    if (fixed != null && !(fixed >= 0 && fixed < 1e7)) { errors.push("Charges fixes mensuelles invalides"); fixed = null; }
+    var families = {};
+    Object.keys(m.families && typeof m.families === "object" ? m.families : {}).slice(0, 100).forEach(function (c) {
+      if (FAMILY[m.families[c]]) families[String(c).slice(0, 80)] = m.families[c];
+    });
     if (!(vat >= 0 && vat <= 30)) { errors.push("TVA par défaut : entre 0 et 30 %"); vat = 10; }
     var ids = {};
     var ingredients = (Array.isArray(m.ingredients) ? m.ingredients : []).slice(0, 300).map(function (i, n) {
@@ -208,12 +324,14 @@
       if (cost == null && !recipe.length) return;
       products[key] = { name: String(e.name || k).slice(0, 80), cost: cost != null ? Math.round(cost * 10000) / 10000 : null, recipe: recipe };
     });
-    return { ok: !errors.length, errors: errors, margins: { vat: vat, ingredients: ingredients, products: products } };
+    return { ok: !errors.length, errors: errors, margins: { vat: vat, fixedMonthly: fixed != null ? Math.round(fixed * 100) / 100 : null, families: families, ingredients: ingredients, products: products } };
   }
 
   return {
     parisSlot: parisSlot, addDays: addDays, daysBetween: daysBetween, weekday: weekday, monthsOf: monthsOf,
     productKey: productKey, cents: cents, emptyDay: emptyDay, paymentDays: paymentDays, addItems: addItems,
+    emptyDetail: emptyDetail, addSale: addSale, mergeDetail: mergeDetail, NO_CAT: NO_CAT,
+    FAMILIES: FAMILIES, FAMILY: FAMILY, guessFamily: guessFamily, familyOf: familyOf, familyRows: familyRows, attach: attach, salesWith: salesWith,
     summarize: summarize, previous: previous, delta: delta, UNITS: UNITS, unitPrice: unitPrice, costOf: costOf,
     marginRows: marginRows, marginTotals: marginTotals, foodCostLevel: foodCostLevel, validateMargins: validateMargins
   };

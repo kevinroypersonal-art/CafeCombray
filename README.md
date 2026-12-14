@@ -15,9 +15,9 @@ L'équipe met le site à jour sans toucher au code :
 
 | Onglet | Rôle |
 | --- | --- |
-| **Accueil** | Ventes du jour, statut en ce moment, horaires du jour, prochain événement, dernière publication ; liste « À faire » (produits épuisés, annonce expirée, événements ou fermetures passés, fermeture à venir sans annonce…) ; actions rapides ; les 7 prochains jours. |
-| **Ventes** | Chiffre d'affaires, tickets, panier moyen, comparés à la période précédente ; CA par jour ou par heure ; affluence jour × heure ; carte / espèces ; produits vendus avec leur marge. Source : SumUp. |
-| **Marges** | Coût de revient de chaque produit (recette d'ingrédients ou coût saisi), coût matière, marge unitaire et sur 30 jours ; écarts de prix entre la carte du site et la caisse. |
+| **Accueil** | Ventes du jour (dont espèces), avancement du point mort du mois, statut en ce moment, horaires du jour, prochain événement, dernière publication ; liste « À faire » (produits épuisés, annonce expirée, événements ou fermetures passés, fermeture à venir sans annonce…) ; actions rapides ; les 7 prochains jours. |
+| **Ventes** | CA HT (estimé : encaissé × part HT des ventes) et TTC, tickets, panier moyen, articles par ticket, comparés à la période précédente ; CA par jour ou par heure ; CA et marge par famille (boissons, pâtisserie & cuisine, formules, livres) ; ventes associées (boisson + pâtisserie, formules, livres) ; jour type ; affluence jour × heure les jours d'ouverture ; carte / espèces ; TVA collectée par taux ; produits vendus avec leur famille et leur marge. Source : SumUp. |
+| **Marges** | Coût de revient de chaque produit (recette d'ingrédients ou coût saisi ; pour un livre, son prix d'achat HT), coût et repère par famille, marge unitaire et sur 30 jours ; rangement des catégories de la caisse en familles ; charges fixes mensuelles et point mort ; écarts de prix entre la carte du site et la caisse (hors suppléments). |
 | **Ingrédients** | Prix d'achat HT (quantité et unité d'achat) : changer un prix met à jour toutes les recettes. |
 | **Carte** | Rubriques, produits, prix, descriptions, ordre ; « Épuisé aujourd'hui » en un geste ; mentions en bas de carte. |
 | **Horaires & fermetures** | Semaine type, fermetures exceptionnelles (affichées sous les horaires et dans le statut), date d'ouverture. |
@@ -40,7 +40,7 @@ plutôt que d'écraser son travail.
   sur une vraie réponse). Lecture seule, avec la clé API du commerce.
 - **Supabase** garde les totaux par jour (`sales_days`) et deux documents versionnés (`admin_docs` : `marges`,
   `sumup-etat`). Aucune donnée personnelle (ni carte ni client). RLS activé sans politique : seul le serveur, avec la
-  clé `service_role`, y accède. Schéma : `supabase/migrations/20261214000000_gestion.sql`.
+  clé `service_role`, y accède. Schéma : `supabase/migrations/`.
 - **Synchronisation** (`api/_lib/sync.js`) par morceaux reprenables de 40 s : à l'ouverture de l'admin si les chiffres
   ont plus de 15 minutes, avec « Actualiser », et chaque nuit à 4 h UTC (`/api/cron/sumup`, Vercel Cron). La première
   lecture remonte `SUMUP_HISTORY_DAYS` jours (120 par défaut).
@@ -49,7 +49,9 @@ plutôt que d'écraser son travail.
 
 Mise en place :
 
-1. Supabase (projet `mtncqudesppoogecelha`) → SQL Editor : exécuter `supabase/migrations/20261214000000_gestion.sql`.
+1. Supabase (projet `mtncqudesppoogecelha`) → SQL Editor : exécuter, dans l'ordre, tous les fichiers de
+   `supabase/migrations/` (`20261214000000_gestion.sql`, puis `20261215000000_detail_ventes.sql`). Une nouvelle
+   migration s'applique **avant** de déployer le code qui s'en sert.
 2. SumUp → Paramètres → Développeurs → Clés API : créer une clé.
 3. Vercel : ajouter les variables ci-dessous, puis redéployer.
 4. Ouvrir /admin → Ventes → « Lancer la lecture ».

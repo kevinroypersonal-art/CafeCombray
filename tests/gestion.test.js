@@ -67,8 +67,19 @@ test("synchronisation par petits morceaux = synchronisation d'un coup (faux SumU
     const productTtc = s.productList.reduce((a, p) => a + p.ttc, 0);
     assert.equal(productTtc, s.ca, "le détail produits correspond aux encaissements");
     assert.equal(s.productDays, 20);
-    totals.push(s.ca);
-    if (budgetMs === 1) assert.ok(n > 10, "plusieurs morceaux");
+    assert.equal(s.detailDays, 20);
+    assert.equal(s.detail.sales, s.tickets, "une vente par paiement dans le faux SumUp");
+    assert.equal(Object.values(s.detail.vat).reduce((a, v) => a + v.ttc, 0), s.ca, "TVA par taux = encaissé");
+    totals.push(JSON.stringify([s.ca, s.detail]));
+    if (budgetMs === 1) {
+      assert.ok(n > 10, "plusieurs morceaux");
+      // Un état d'avant le détail par vente fait tout relire.
+      const ds = require("../api/_lib/datastore.js"), st = await ds.getDoc("sumup-etat");
+      await ds.putDoc("sumup-etat", { ...st.data, salesSchema: 1 }, st.version, "test");
+      await ds.saveDays([{ day: from, products: null, detail: null }]);
+      do { r = await sync.runSync({ budgetMs: 60000 }); } while (!r.done);
+      assert.ok((await sync.readDays(from, from))[from].detail, "historique relu");
+    }
   }
   assert.equal(totals[0], totals[1]);
   delete globalThis.__sumupFetch;
@@ -111,15 +122,58 @@ test("SumUp : lecture d'une vente dans la forme réelle de l'API sales", () => {
   const sale = normalizeSale({
     id: "s1", currency: { code: "EUR", scale: 2 }, state: "CLOSED", created_at: "2026-12-12T09:15:00Z",
     items: [
-      { type: "CATALOG", name: " Latte ", quantity: 2, price: { unit_amount: 500, total_gross_amount: 1000, total_net_amount: 909, total_gross_amount_final: 900, total_net_amount_final: 818 } },
-      { type: "CUSTOM", name: "Divers", quantity: 1, price: { unit_amount: 250, total_gross_amount: 250, total_net_amount: 227 } },
+      { type: "CATALOG", name: " Latte ", quantity: 2, categories: [{ id: "c1", name: "Cafés" }], modifiers: [{ name: "Avoine", unit_amount: 60 }],
+        price: { unit_amount: 500, total_gross_amount: 1120, total_net_amount: 1018, total_gross_amount_final: 1020, total_net_amount_final: 927, taxes_final: [{ percentage: 10000 }] } },
+      { type: "CUSTOM", name: "", quantity: 1, price: { unit_amount: 250, total_gross_amount: 250, total_net_amount: 237, taxes: [{ percentage: 5500 }] } },
     ],
   });
   assert.equal(sale.ts, Date.parse("2026-12-12T09:15:00Z"));
-  assert.deepEqual(sale.items, [{ name: "Latte", qty: 2, ttc: 9, ht: 8.18 }, { name: "Divers", qty: 1, ttc: 2.5, ht: 2.27 }]);
+  assert.deepEqual(sale.items, [
+    { name: "Latte", qty: 2, cat: "Cafés", custom: false, ttc: 10.2, ht: 9.27, base: 10, vat: 0.1 },
+    { name: "Montant libre", qty: 1, cat: "Montant libre", custom: true, ttc: 2.5, ht: 2.37, base: 2.5, vat: 0.055 },
+  ]);
   assert.equal(normalizeSale({ state: "CANCELLED", created_at: "2026-12-12T09:15:00Z", items: [] }), null);
+  assert.equal(normalizeSale({ state: "OPEN", created_at: "2026-12-12T09:15:00Z", items: [] }), null);
+  const odd = normalizeSale({ state: "CLOSED", created_at: "2026-12-12T09:15:00Z", items: [{ type: "CATALOG", name: "X", quantity: 1, categories: [{ name: "Cafés|Pâtisseries" }], price: { total_gross_amount: 100, total_net_amount: 91 } }] });
+  assert.equal(odd.items[0].cat, "Cafés/Pâtisseries"); // « | » réservé aux combinaisons de catégories
   const products = {};
   S.addItems(products, sale.items, 0.1);
   const latte = Object.values(products).find(p => p.name === "Latte");
-  assert.equal(latte.ttc, 900); assert.equal(latte.ht, 818); assert.equal(latte.qty, 2);
+  assert.equal(latte.ttc, 1020); assert.equal(latte.ht, 927); assert.equal(latte.qty, 2);
+  assert.equal(latte.base / latte.baseQty, 500); // prix catalogue, sans le supplément
+});
+
+test("familles, ventes associées et TVA par taux", () => {
+  const detail = S.emptyDetail();
+  const coffee = { name: "Latte", qty: 1, ttc: 5, ht: 4.55, vat: 0.1, cat: "Cafés" };
+  const roll = { name: "Cinnamon Roll", qty: 1, ttc: 4, ht: 3.79, vat: 0.055, cat: "Pâtisseries & Granola" };
+  const book = { name: "Du côté de chez Swann", qty: 1, ttc: 9.5, ht: 9, vat: 0.055, cat: "Librairie" };
+  S.addSale(detail, [coffee, roll], 0.1);
+  S.addSale(detail, [coffee], 0.1);
+  S.addSale(detail, [coffee, book, { ...coffee, name: "Matcha", cat: "Matcha" }], 0.1);
+  assert.equal(detail.sales, 3); assert.equal(detail.items, 6);
+  assert.deepEqual(detail.vat["5.5"], { ht: 1279, ttc: 1350 });
+  assert.equal(S.attach(detail, {}, "boissons", "cuisine"), 1);
+  // Plusieurs catégories d'une même famille dans un ticket : la vente ne compte qu'une fois.
+  const d2 = S.emptyDetail();
+  S.addSale(d2, [coffee, { ...coffee, cat: "Matcha" }, roll, { ...roll, cat: "Salés" }], 0.1);
+  assert.equal(S.attach(d2, {}, "boissons", "cuisine"), 1);
+  assert.equal(S.salesWith(d2, {}, "boissons"), 1);
+  for (const [cat, fam] of [["Gâteaux", "cuisine"], ["Cadeaux", "autre"], ["Nouveautés", "autre"], ["Thés & chocolat", "boissons"], ["Eaux & jus", "boissons"], ["Pâtisseries & Granola", "cuisine"]]) {
+    assert.equal(S.guessFamily(cat), fam, cat);
+  }
+  assert.equal(S.salesWith(detail, {}, "livres"), 1);
+  assert.equal(S.familyOf("Librairie", {}), "livres");
+  assert.equal(S.familyOf("Librairie", { Librairie: "autre" }), "autre");
+  // Seuils par famille : 68 % de coût est normal pour un livre, élevé pour une boisson.
+  assert.equal(S.foodCostLevel(0.68, "livres"), "ok");
+  assert.equal(S.foodCostLevel(0.68, "boissons"), "high");
+  const rows = S.marginRows([
+    { key: "latte", name: "Latte", cat: "Cafés", qty: 10, ttc: 5000, ht: 4545 },
+    { key: "swann", name: "Swann", cat: "Librairie", qty: 2, ttc: 1900, ht: 1800 },
+  ], { products: { latte: { name: "Latte", cost: 0.8 }, swann: { name: "Swann", cost: 6.1 } } });
+  const fams = S.familyRows(rows, {});
+  assert.deepEqual(fams.map(f => [f.id, f.ht, f.margin]), [["boissons", 4545, 3745], ["livres", 1800, 580]]);
+  const m = S.validateMargins({ vat: 10, fixedMonthly: "4 500".replace(" ", ""), families: { Librairie: "livres", X: "inconnue" } });
+  assert.equal(m.margins.fixedMonthly, 4500); assert.deepEqual(m.margins.families, { Librairie: "livres" });
 });
