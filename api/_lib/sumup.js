@@ -63,7 +63,7 @@ async function payments(code, oldest, newest) {
   return out;
 }
 
-/** Une page de ventes (25, de la plus récente à la plus ancienne) ; `next` = curseur de la page suivante. */
+/** Une page de ventes (10, de la plus récente à la plus ancienne) ; `next` = curseur de la page suivante. */
 async function salesPage(code, cursor) {
   const body = await get("/v1.0/merchants/" + encodeURIComponent(code) + "/sales", cursor || "");
   const items = Array.isArray(body) ? body : body.items || body.sales || body.data || [];
@@ -77,7 +77,8 @@ function normalizeSale(s) {
   const ts = time(s.created_at) ?? time(s.timestamp) ?? time(s.date);
   if (ts == null) return null;
   const status = (str(s.state) || str(s.status) || "").toUpperCase();
-  if (/CANCEL|FAIL|VOID|DELETE/.test(status)) return null;
+  // Seules les ventes finalisées comptent (observé : CLOSED) ; une vente ouverte ou annulée n'est pas une vente.
+  if (/CANCEL|FAIL|VOID|DELETE|OPEN|PENDING|DRAFT/.test(status)) return null;
   const minor = 10 ** num(obj(s.currency)?.scale ?? 2);
   const raw = s.products || s.items || s.line_items || [];
   const items = (Array.isArray(raw) ? raw : []).map(it => {
@@ -85,9 +86,19 @@ function normalizeSale(s) {
     const price = obj(it.price);
     if (price) {
       // Forme réelle : totaux de la ligne en unités mineures, remises déduites (_final).
+      // unit_amount : prix catalogue sans suppléments (modifiers) ni remises, pour comparer à la carte.
       const gross = num(price.total_gross_amount_final ?? price.total_gross_amount) / minor;
       const net = num(price.total_net_amount_final ?? price.total_net_amount) / minor;
-      return { name: (str(it.name) || "").trim(), qty, ttc: Math.round(gross * 100) / 100, ht: Math.round(net * 100) / 100 };
+      const tax = (price.taxes_final || price.taxes || [])[0];
+      const custom = str(it.type) === "CUSTOM";
+      // « | » sépare les catégories dans les combinaisons stockées par vente (sales-model.js, addSale).
+      const cat = ((it.categories || []).map(c => str(c?.name)).find(Boolean) || "").replace(/\|/g, "/").trim() || (custom ? "Montant libre" : null);
+      return {
+        name: (str(it.name) || "").trim() || (custom ? "Montant libre" : ""), qty, cat, custom,
+        ttc: Math.round(gross * 100) / 100, ht: Math.round(net * 100) / 100,
+        base: price.unit_amount != null ? Math.round(num(price.unit_amount) / minor * qty * 100) / 100 : null,
+        vat: tax && tax.percentage != null ? num(tax.percentage) / 100000 : null,
+      };
     }
     const unit = num(it.price_with_vat ?? it.price ?? it.unit_price);
     const total = num(it.total_with_vat ?? it.total_price ?? it.total ?? it.amount) || unit * qty;

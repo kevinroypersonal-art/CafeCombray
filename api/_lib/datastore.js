@@ -34,12 +34,12 @@ function localWrite(name, data) { fs.mkdirSync(LOCAL_DIR, { recursive: true }); 
 
 /* ── Jours de ventes ── */
 
-/** { "AAAA-MM-JJ": { ca, refunds, tickets, hours, types, products } } entre deux jours inclus. */
+/** { "AAAA-MM-JJ": { ca, refunds, tickets, hours, types, products, detail } } entre deux jours inclus. */
 async function getDays(from, to) {
   if (mode() === "supabase") {
-    const rows = await rest("sales_days?select=day,ca,refunds,tickets,hours,types,products&day=gte." + from + "&day=lte." + to + "&order=day", { headers: { Range: "0-999" } });
+    const rows = await rest("sales_days?select=day,ca,refunds,tickets,hours,types,products,detail&day=gte." + from + "&day=lte." + to + "&order=day", { headers: { Range: "0-999" } });
     const out = {};
-    rows.forEach(r => { out[r.day] = { ca: r.ca, refunds: r.refunds, tickets: r.tickets, hours: r.hours, types: r.types, ...(r.products ? { products: r.products } : {}) }; });
+    rows.forEach(r => { out[r.day] = { ca: r.ca, refunds: r.refunds, tickets: r.tickets, hours: r.hours, types: r.types, ...(r.products ? { products: r.products } : {}), ...(r.detail ? { detail: r.detail } : {}) }; });
     return out;
   }
   const all = localRead("days.json") || {}, out = {};
