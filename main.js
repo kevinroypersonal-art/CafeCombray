@@ -169,8 +169,8 @@
       "@type": "CafeOrCoffeeShop",
       name: "Café Combray",
       description: "Café librairie consacré à la littérature française.",
-      url: "https://combray.paris/",
-      image: "https://combray.paris/images/og-combray.jpg",
+      url: "https://www.cafecombray.com/",
+      image: "https://www.cafecombray.com/images/og-combray.jpg",
       address: {
         "@type": "PostalAddress",
         streetAddress: "3 rue de Moscou",
@@ -180,7 +180,7 @@
       },
       geo: { "@type": "GeoCoordinates", latitude: GEO.lat, longitude: GEO.lng },
       servesCuisine: "Café",
-      hasMenu: "https://combray.paris/#carte",
+      hasMenu: "https://www.cafecombray.com/#carte",
       foundingDate: C.openingDate
     };
     if (C.hours && C.hours.length) {

@@ -17,10 +17,10 @@ window.COMBRAY = {
   openingDate: "2026-10-13",
 
   // Compte Instagram, sans le @ (ex. "combray.paris"). Vide = boutons masqués.
-  instagram: "",
+  instagram: "cafecombray",
 
   // E-mail de contact. Vide = masqué.
-  email: "",
+  email: "bonjour@cafecombray.com",
 
   // Téléphone (facultatif), ex. "01 23 45 67 89". Vide = masqué.
   phone: "",
@@ -29,8 +29,9 @@ window.COMBRAY = {
   // Jours : "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche".
   // Format des heures : "08:00". Liste vide = « Horaires communiqués très prochainement ».
   hours: [
-    // { days: ["lundi", "mardi", "mercredi", "jeudi", "vendredi"], open: "08:00", close: "19:00" },
-    // { days: ["samedi"], open: "09:00", close: "19:00" },
+    { days: ["mardi", "jeudi", "vendredi"], open: "09:00", close: "17:30" },
+    { days: ["mercredi"], open: "09:00", close: "17:00" },
+    { days: ["samedi", "dimanche"], open: "10:00", close: "18:00" },
   ],
 
   // Carte : rubriques, produits et prix (en euros).
@@ -95,6 +96,7 @@ window.COMBRAY = {
 
   // Mentions en bas de la carte. La première ligne est en gras.
   menuNotes: [
+    "Boissons à emporter : -50 %",
     "Lait d'avoine sans supplément",
     "Sirop vanille, noisette ou caramel + 0,60 € · Shot d'espresso supplémentaire + 0,70 €",
   ],
