@@ -1,0 +1,5 @@
+scripts/
+tests/
+.admin-journal.local.json
+.data/
+supabase/

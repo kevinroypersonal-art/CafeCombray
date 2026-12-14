@@ -32,10 +32,13 @@
   <!-- <script defer data-domain="cafecombray.com" src="https://plausible.io/js/script.tagged-events.js"></script> -->
 
   <script src="config.js" defer></script>
+  <script src="content-model.js" defer></script>
   <script src="main.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#concept">Aller au contenu</a>
+
+  <div class="announcement" data-announcement role="status" hidden><p></p></div>
 
   <header class="hero">
     <img class="hero__img"
@@ -156,6 +159,15 @@
       </div>
     </section>
 
+    <section id="agenda" class="agenda" aria-labelledby="agenda-title" data-agenda hidden>
+      <div class="container">
+        <img class="emblem" src="logo.svg" width="44" height="66" alt="">
+        <h2 id="agenda-title">L'agenda</h2>
+        <p class="agenda__intro">Lectures, rencontres et club de lecture, rue de Moscou.</p>
+        <ul class="agenda__list"></ul>
+      </div>
+    </section>
+
     <section id="livres" class="split split--reverse" aria-labelledby="livres-title">
       <div class="split__media">
         <img src="images/bibliotheque-960.webp" srcset="images/bibliotheque-480.webp 480w, images/bibliotheque-960.webp 960w" sizes="(min-width: 900px) 55vw, 100vw" width="960" height="1280" loading="lazy" decoding="async"
@@ -165,7 +177,10 @@
         <img class="emblem" src="logo.svg" width="44" height="66" alt="">
         <h2 id="livres-title">Les livres</h2>
         <p>Les rayonnages sont en libre accès&nbsp;: prenez un livre, installez-vous sur la banquette et lisez le temps de votre café.</p>
-        <p class="placeholder">Prêt, achat et échange&nbsp;: les modalités seront précisées très bientôt.</p>
+        <p class="placeholder" data-books-info>Prêt, achat et échange&nbsp;: les modalités seront précisées très bientôt.</p>
+        <div class="picks-wrap" data-books hidden>
+          <h3>Les coups de cœur du libraire</h3>
+        </div>
       </div>
     </section>
 
