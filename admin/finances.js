@@ -109,19 +109,19 @@
         h("input",{name:"label",required:true,maxlength:70,placeholder:"Poste","aria-label":"Poste",value:item.label}),
         h("input",{name:"amount",required:true,type:"number",min:0,max:10000000,step:"0.01","aria-label":"Euros par échéance",value:item.amount/100}),
         h("select",{name:"months","aria-label":"Fréquence"},[1,3,6,12].map(n=>option(n,n===1?"Par mois":"Tous les "+n+" mois",n===(item.months||1)))),
-        h("select",{name:"basis","aria-label":"Base"},["HT","Sans TVA","TTC","À confirmer"].map(k=>option(k,k,k===item.basis))),
+        h("select",{name:"basis","aria-label":"Base"},["HT","Sans TVA","TTC","TTC provisionné","À confirmer"].map(k=>option(k,k,k===item.basis))),
         button("Retirer",()=>entry.remove()),h("input",{name:"detail",maxlength:180,"aria-label":"Justification",placeholder:"Source et période",value:item.detail}));
       list.append(entry);
     }
     lines.forEach(add);
     return card(h("h2",null,"Charges fixes mensualisées"),
-      hint("Budget prévisionnel indépendant des débits Qonto. Les montants TTC à ventiler restent hors du budget de Marges."),
+      hint("Budget indépendant des débits Qonto. Le TTC provisionné est inclus à titre provisoire, sans déduire de TVA. Les autres montants TTC restent à part."),
       lines.map(x=>h("div",null,line(x.label+" · "+x.basis,money(Math.round(x.amount/(x.months||1)))+" / mois"),
-        x.months>1 && hint(money(x.amount)+" tous les "+x.months+" mois"),hint(x.detail))),
+        x.months>1 && hint(money(x.amount)+(x.basis.startsWith("TTC")?" TTC":"")+" tous les "+x.months+" mois"),hint(x.detail))),
       line("Sous-total HT et sans TVA",money(net)),
-      pending>0 && line("Provisions à confirmer",money(pending)),
+      pending>0 && line("Provisions incluses",money(pending)),
       pending>0 && line("Budget mensuel provisoire",money(total)),
-      line("TTC à ventiler",money(gross)),
+      line("TTC hors budget",money(gross)),
       total>0 && button(pending?"Reporter dans Marges":"Reporter le sous-total dans Marges",()=>A.stageFixedBudget(total,pending>0),{disabled:busy}),
       total>0 && hint("Seul le total est repris dans le brouillon de l’équipe, à la place du budget actuel. Vérifiez-le avant d’enregistrer."),
       h("details",{class:"fin-entry"},h("summary",null,"Modifier les mensualités"),

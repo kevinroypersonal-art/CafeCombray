@@ -176,8 +176,11 @@ test("Échéances trimestrielles : mensualiser les provisions hors des flux rée
   finance.edit(view,notes,{action:"monthly",lines});
   assert.equal(notes.monthly[0].months,3);
   assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:3000,pending:100000,gross:1667});
+  finance.edit(view,notes,{action:"monthly",lines:[{...rent,basis:"TTC provisionné",amount:339000},...lines.slice(1)]});
+  assert.equal(notes.monthly[0].basis,"TTC provisionné");
+  assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:3000,pending:113000,gross:1667});
   assert.deepEqual(finance.costMonths(view.rows),{});
   notes.monthly[0].basis="HT";
-  assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:103000,pending:0,gross:1667});
+  assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:116000,pending:0,gross:1667});
   for(const months of [0,null,1.1,13,"3"])assert.throws(()=>finance.edit(view,notes,{action:"monthly",lines:[{...rent,months}]}));
 });

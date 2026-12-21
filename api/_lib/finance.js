@@ -40,7 +40,7 @@ function costMonths(rows) {
 function monthlyBudget(lines) {
   const budget = { net:0, pending:0, gross:0 };
   for (const line of lines) {
-    const bucket = line.basis === "TTC" ? "gross" : line.basis === "À confirmer" ? "pending" : "net";
+    const bucket = line.basis === "TTC" ? "gross" : ["À confirmer","TTC provisionné"].includes(line.basis) ? "pending" : "net";
     budget[bucket] += Math.round(line.amount / (line.months || 1));
   }
   return budget;
@@ -186,7 +186,7 @@ function edit(view,notes,body) {
       if (!line || typeof line.label!=="string" || !line.label.trim() || line.label.length>70 ||
           !Number.isSafeInteger(line.amount) || line.amount<0 || line.amount>1e9 ||
           (line.months !== undefined && ![1,3,6,12].includes(line.months)) ||
-          !["HT","TTC","Sans TVA","À confirmer"].includes(line.basis) || typeof line.detail!=="string" || line.detail.length>180) invalid();
+          !["HT","TTC","TTC provisionné","Sans TVA","À confirmer"].includes(line.basis) || typeof line.detail!=="string" || line.detail.length>180) invalid();
       return {label:line.label.trim(),amount:line.amount,basis:line.basis,detail:line.detail.trim(),
         ...(line.months > 1 ? {months:line.months} : {})};
     });
