@@ -218,7 +218,7 @@ function edit(view,notes,body) {
   } else invalid();
 }
 
-async function dashboard(change) {
+async function dashboard(change,author) {
   const [b,p,n] = await Promise.all(["bank","payouts","notes"].map(x=>ds.getDoc("finance-"+x)));
   const bank = b.data, payouts = p.data, notes = n.data || {};
   let version = n.version;
@@ -227,7 +227,7 @@ async function dashboard(change) {
     if (change.version !== version || change.bankAt !== bank?.at || change.payoutAt !== payouts?.at)
       throw httpError(409,"Les données ont changé. Rechargez avant de corriger.");
     edit(view,notes,change);
-    version = await ds.putDoc("finance-notes",notes,version,"direction");
+    version = await ds.putDoc("finance-notes",notes,version,author);
     view = reconcile(bank,payouts,notes);
   }
   const { rows, ...status } = bank || {};

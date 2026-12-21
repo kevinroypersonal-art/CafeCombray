@@ -8,7 +8,7 @@ module.exports = handle(async (req, res) => {
     return send(res, 200, { user: auth.session(req), configured: auth.configured() });
   }
   if (!sameOrigin(req)) throw httpError(403, "Requête refusée.");
-  if (req.method === "DELETE") return send(res, 200, { user: null }, { "Set-Cookie": [auth.clearCookie(req), require("../_lib/direction").header(req,0)] });
+  if (req.method === "DELETE") return send(res, 200, { user: null }, { "Set-Cookie": auth.clearCookie(req) });
   if (req.method !== "POST") throw httpError(405, "Méthode non prise en charge.");
 
   if (!auth.configured()) throw httpError(503, "Administration non configurée : définissez ADMIN_PASSWORD (12 caractères au moins) sur Vercel.");

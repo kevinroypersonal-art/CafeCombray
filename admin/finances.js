@@ -1,4 +1,4 @@
-/* Finances • accès direction temporaire, aucune donnée bancaire en stockage navigateur. */
+/* Finances • aucune donnée bancaire en stockage navigateur. */
 (function () {
   "use strict";
   const A = window.CombrayAdmin, {h,button,head} = A;
@@ -15,9 +15,8 @@
     h("div",{class:"stat__value"},money(n)),hint(sub));
   const alert = text => h("div",{class:"alert alert--info"},text);
   const option = (v,text,selected) => h("option",{value:v,selected},text);
-  let data, timer, error, busy, generation = 0, month = current(), tab = "Synthèse", filter = "";
+  let data, error, busy, generation = 0, month = current(), tab = "Synthèse", filter = "";
   function reset() {
-    clearTimeout(timer);
     generation++;
     data = busy = error = null;
     tab = "Synthèse"; filter = ""; month = current();
@@ -26,12 +25,8 @@
   function paint() {
     if (A.S.user && A.S.draft && A.tab() === "finances") A.render();
   }
-  function lock() {
-    reset(); data = {locked:true,configured:true}; paint();
-    A.api("DELETE",endpoint,{}).catch(()=>{});
-  }
-  window.addEventListener("pagehide",()=>{ if (data?.expires) lock(); });
-  document.addEventListener("visibilitychange",()=>{ if (data?.expires <= Date.now()) lock(); });
+  window.addEventListener("pagehide",reset);
+  window.addEventListener("pageshow",e=>{ if (e.persisted) paint(); });
 
   async function load(method="GET", body) {
     if (busy) return;
@@ -43,15 +38,11 @@
       const result = await A.api(method,endpoint,body);
       if (run !== generation) return;
       data = result;
-      clearTimeout(timer);
-      if (data.expires) {
-        timer = setTimeout(lock, Math.max(0,data.expires-Date.now()));
-        refresh = (method === "GET" || body?.action === "unlock") &&
-          ["bank","payouts"].some(x=>data.ready[x] && (!data[x].at || Date.now()-Date.parse(data[x].at)>900000));
-      }
+      refresh = method === "GET" &&
+        ["bank","payouts"].some(x=>data.ready[x] && (!data[x].at || Date.now()-Date.parse(data[x].at)>900000));
     } catch (e) {
       if (run !== generation) return;
-      if (e.message.includes("Accès direction") || e.conflict) data = null;
+      if (e.conflict) data = null;
       error = e.message;
     } finally {
       if (run === generation) {
@@ -63,17 +54,6 @@
   function edit(details) {
     load("PUT",{...details,version:data.version,bankAt:data.bank.at,payoutAt:data.payouts.at});
   }
-  function login() {
-    if (!data.configured) return alert("Accès direction à configurer sur le serveur avant la première connexion.");
-    const password = h("input",{type:"password",autocomplete:"current-password",required:true});
-    const code = h("input",{inputmode:"numeric",pattern:"[0-9]{6}",maxlength:6,autocomplete:"one-time-code",required:true});
-    return h("form",{class:"card fin-login",onsubmit:e=>{
-      e.preventDefault(); load("POST",{action:"unlock",password:password.value,code:code.value});
-    }},h("h2",null,"Accès direction"),h("p",{class:"muted small"},"L’accès se verrouille automatiquement après 15 minutes."),
-    h("label",null,"Mot de passe direction",password),h("label",null,"Code à six chiffres de l’application",code),
-    h("button",{class:"btn",disabled:busy},busy ? "Vérification…" : "Ouvrir les finances"));
-  }
-
   function movements(rows) {
     if (!rows.length) return hint("Aucune opération pour cette sélection.");
     return rows.map(r=>{
@@ -291,8 +271,8 @@
   }
   A.VIEWS.finances = function () {
     if (!data && !busy && !error) load();
-    return [head("Finances","Compte bancaire et versements du café",data?.expires && button("Verrouiller",lock)),
+    return [head("Finances","Compte bancaire et versements du café"),
       error && h("div",{class:"alert alert--error",role:"alert"},error," ",button("Recharger",()=>load())),
-      !data ? busy && hint("Chargement…") : data.locked ? login() : renderData()];
+      data ? renderData() : busy && hint("Chargement…")];
   };
 })();

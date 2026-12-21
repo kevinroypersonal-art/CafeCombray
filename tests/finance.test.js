@@ -8,17 +8,15 @@ delete process.env.SUPABASE_URL;
 delete process.env.VERCEL;
 delete process.env.QONTO_ACCOUNT_IDS;
 Object.assign(process.env,{
-  COMBRAY_DATA_DIR:dir, ADMIN_PASSWORD:"mot-de-passe-equipe", FINANCE_PASSWORD:"mot-de-passe-direction",
-  FINANCE_TOTP_SECRET:"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", QONTO_LOGIN:"test", QONTO_SECRET_KEY:"secret-test",
+  COMBRAY_DATA_DIR:dir, ADMIN_PASSWORD:"mot-de-passe-equipe", CRON_SECRET:"secret-cron-de-test",
+  QONTO_LOGIN:"test", QONTO_SECRET_KEY:"secret-test",
   SUMUP_API_KEY:"fake", SUMUP_MERCHANT_CODE:"TEST"
 });
 const auth = require("../api/_lib/auth");
-const direction = require("../api/_lib/direction");
 const finance = require("../api/_lib/finance");
 const qonto = require("../api/_lib/qonto");
 const api = require("../api/admin/finance");
 const cron = require("../api/cron/finance");
-const ds = require("../api/_lib/datastore");
 const S = require("../sales-model");
 const at = new Date().toISOString();
 const day = S.parisSlot(Date.now()).day;
@@ -117,31 +115,42 @@ test("Un import échoué ne remplace ni les données ni le curseur, et ne divulg
   assert.equal(fs.statSync(dir+"/doc-finance-bank.json").mode & 0o777,0o600);
 });
 
-test("Accès direction, refus côté serveur, TOTP à usage unique et session liée à la connexion",async()=>{
-  const req={headers:{host:"localhost"}};
-  const team=()=>auth.sessionCookie(req,"Direction").split(";")[0];
-  const session=team();
-  async function run(cookie,method="GET",body={},handler=api) {
-    const headers={host:"localhost","content-type":"application/json",cookie};
+test("La session admin suffit pour consulter, synchroniser et corriger les finances",async t=>{
+  mockBank(t,()=>ok({transactions:[item],meta:{next_page:null}}));
+  global.__sumupFetch=async ()=>ok([p]);
+  t.after(()=>delete global.__sumupFetch);
+  const cookie=auth.sessionCookie({headers:{host:"localhost"}},"Marie").split(";")[0];
+  async function run(method="GET",body={},extra={},handler=api) {
+    const headers={host:"localhost","content-type":"application/json",cookie,...extra};
     const res={setHeader(k,v){this[k]=v;},end(v){this.json=JSON.parse(v);}};
     await handler({headers,method,body},res);
     return res;
   }
-  assert.equal((await run("")).statusCode,401);
-  assert.equal((await run(session,"GET",{},cron)).statusCode,401);
-  assert.deepEqual((await run(session)).json,{locked:true,configured:true});
-  assert.equal((await run(session,"PUT",{action:"category"})).statusCode,403);
-  assert.equal((await run(session,"POST",{action:"sync"})).statusCode,403);
-  assert.equal(direction.totp(process.env.FINANCE_TOTP_SECRET,1),"287082");
-  const body={action:"unlock",password:process.env.FINANCE_PASSWORD,code:direction.totp(process.env.FINANCE_TOTP_SECRET,Math.floor(Date.now()/30000))};
-  const granted=await run(session,"POST",body);
-  assert.equal(granted.statusCode,200);
-  assert.equal((await run(session,"POST",body)).statusCode,403);
-  const token="; "+granted["Set-Cookie"].split(";")[0];
-  assert.ok((await run(session+token)).json.expires);
-  assert.ok((await run(team()+token)).json.locked);
-  assert.match((await run(session+token,"DELETE"))["Set-Cookie"],/Max-Age=0/);
-  assert.equal((await ds.getDoc("finance-acces")).data.attempts.length,1);
+  for (const method of ["GET","POST","PUT"]) {
+    assert.equal((await run(method,{action:"sync"},{cookie:""})).statusCode,401);
+  }
+  for (const method of ["POST","PUT"]) {
+    assert.equal((await run(method,{action:"sync"},{origin:"https://example.org"})).statusCode,403);
+  }
+  const view=await run();
+  assert.equal(view.statusCode,200);
+  assert.ok(Array.isArray(view.json.rows));
+  assert.equal(view["Set-Cookie"],undefined);
+  assert.equal(view["Cache-Control"],"no-store");
+  const synced=await run("POST",{action:"sync"});
+  assert.equal(synced.statusCode,200);
+  const {bank,payouts,version,rows}=synced.json;
+  assert.equal(rows[0].id,"a");
+  assert.ok(bank.at && payouts.at);
+  const lines=[{label:"Assurance",basis:"Sans TVA",amount:1234,detail:"Prime"}];
+  const saved=await run("PUT",{action:"monthly",lines,version,bankAt:bank.at,payoutAt:payouts.at});
+  assert.equal(saved.statusCode,200);
+  assert.deepEqual((await run()).json.monthly,lines);
+  assert.equal(JSON.parse(fs.readFileSync(dir+"/doc-finance-notes.json")).updated_by,"Marie");
+
+  assert.equal((await run("GET",{},{},cron)).statusCode,401);
+  const nightly=await run("GET",{},{cookie:"",authorization:"Bearer "+process.env.CRON_SECRET},cron);
+  assert.deepEqual(nightly.json,{bank:"ok",payouts:"ok"});
 });
 
 test("Coûts Qonto : charges nettes par mois, hors caisse, transferts et règlements en attente",()=>{

@@ -605,7 +605,7 @@
           })),
           h("p", { class: "small muted" }, "Les catégories viennent des produits de la caisse SumUp. Les montants libres sont toujours dans « Autre »."))),
       h("div", { class: "alert alert--info" }, "Les achats et mensualités Qonto sont détaillés dans ",
-        h("a", { href: "#finances" }, "Finances → Coûts"), " (direction). Pour le point mort, saisissez une seule fois le budget fixe global HT. Les coûts variables sont calculés à partir des ",
+        h("a", { href: "#finances" }, "Finances → Coûts"), ". Pour le point mort, saisissez une seule fois le budget fixe global HT. Les coûts variables sont calculés à partir des ",
         h("a", { href: "#ingredients" }, "ingrédients"), " consommés par vente."),
       h("div", { class: "card" }, h("div", { class: "table-wrap" }, h("table", { class: "data data--margins" },
         h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Prix TTC"), h("th", { class: "num" }, "Coût HT"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge / unité HT"), h("th", { class: "num" }, "Vendus"), h("th", { class: "num" }, "Marge " + BASIS_DAYS + " j"), h("th"))),

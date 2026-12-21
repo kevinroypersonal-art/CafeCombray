@@ -278,9 +278,7 @@ details > summary { cursor: pointer; font-weight: 600; font-size: .875rem; }
 code { font-size: .8125rem; background: var(--sage-100); padding: .05rem .35rem; border-radius: 4px; }
 
 /* Finances */
-.fin-login { max-width: 28rem; display: grid; gap: .85rem; }
-.fin-login h2, .fin-login p, .fin-tools h2 { margin: 0; }
-.fin-login .btn { justify-content: center; }
+.fin-tools h2 { margin: 0; }
 .fin-tools, .fin-tabs, .fin-edit { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
 .fin-tools select { width: auto; max-width: 100%; margin: 0; }
 .fin-edit { margin: .65rem 0; }

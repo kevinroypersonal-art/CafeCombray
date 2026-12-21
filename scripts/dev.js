@@ -11,9 +11,10 @@ const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..");
 // Accès bancaire uniquement sur demande, dans un répertoire distinct des ventes de démonstration.
-if (process.argv.includes("--finance")) {
+const finance = process.argv.includes("--finance");
+if (finance) {
   const dir = path.join(require("node:os").homedir(), ".config", "cafe-combray");
-  for (const name of ["qonto.env", "direction.env", "sumup.env"]) {
+  for (const name of ["qonto.env", "sumup.env"]) {
     const file = path.join(dir,name);
     if (name !== "sumup.env" || fs.existsSync(file)) process.loadEnvFile(file);
   }
@@ -42,4 +43,4 @@ http.createServer((req, res) => {
   res.setHeader("Content-Type", TYPES[path.extname(file)] || "application/octet-stream");
   res.setHeader("Cache-Control", "no-store");
   fs.createReadStream(file).pipe(res);
-}).listen(PORT, () => console.log(`Site : http://localhost:${PORT}  ·  Administration : http://localhost:${PORT}/admin/  (mot de passe : ${process.env.ADMIN_PASSWORD === "combray-local-dev" ? "combray-local-dev" : "ADMIN_PASSWORD"}${globalThis.__sumupFetch ? ", SumUp de démonstration" : ""})`));
+}).listen(PORT, finance ? "localhost" : undefined, () => console.log(`Site : http://localhost:${PORT}  ·  Administration : http://localhost:${PORT}/admin/  (mot de passe : ${process.env.ADMIN_PASSWORD === "combray-local-dev" ? "combray-local-dev" : "ADMIN_PASSWORD"}${globalThis.__sumupFetch ? ", SumUp de démonstration" : ""})`));
