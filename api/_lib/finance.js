@@ -35,6 +35,16 @@ function costMonths(rows) {
   }
   return months;
 }
+
+// Échéances budgétées, indépendantes des débits effectivement réglés.
+function monthlyBudget(lines) {
+  const budget = { net:0, pending:0, gross:0 };
+  for (const line of lines) {
+    const bucket = line.basis === "TTC" ? "gross" : line.basis === "À confirmer" ? "pending" : "net";
+    budget[bucket] += Math.round(line.amount / (line.months || 1));
+  }
+  return budget;
+}
 const historyDays = 120;
 
 function cents(n) {
@@ -175,8 +185,10 @@ function edit(view,notes,body) {
     notes.monthly = body.lines.map(line=>{
       if (!line || typeof line.label!=="string" || !line.label.trim() || line.label.length>70 ||
           !Number.isSafeInteger(line.amount) || line.amount<0 || line.amount>1e9 ||
-          !["HT","TTC","Sans TVA"].includes(line.basis) || typeof line.detail!=="string" || line.detail.length>180) invalid();
-      return {label:line.label.trim(),amount:line.amount,basis:line.basis,detail:line.detail.trim()};
+          (line.months !== undefined && ![1,3,6,12].includes(line.months)) ||
+          !["HT","TTC","Sans TVA","À confirmer"].includes(line.basis) || typeof line.detail!=="string" || line.detail.length>180) invalid();
+      return {label:line.label.trim(),amount:line.amount,basis:line.basis,detail:line.detail.trim(),
+        ...(line.months > 1 ? {months:line.months} : {})};
     });
     return;
   }
@@ -229,7 +241,7 @@ async function dashboard(change) {
     }
   }
   return { ...view, sales, bank:status, payouts:payoutStatus, ready:ready(), version, credit, debit,
-    costKinds, costMonths:costMonths(view.rows), monthly:notes.monthly||[] };
+    costKinds, costMonths:costMonths(view.rows), monthly:notes.monthly||[], budget:monthlyBudget(notes.monthly||[]) };
 }
 
-module.exports = { dashboard, sync, reconcile, edit, batches, readPayouts, costMonths };
+module.exports = { dashboard, sync, reconcile, edit, batches, readPayouts, costMonths, monthlyBudget };

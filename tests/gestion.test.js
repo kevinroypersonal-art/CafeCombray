@@ -192,3 +192,54 @@ test("Pâtisserie maison : coût unitaire par portion, sans changer les recettes
     assert.equal(S.costOf(input.products.cake,input.ingredients),null);
   }
 });
+
+test("Pâtisserie SumUp : pondérer les recettes sans créer de ventes ni changer le CA", () => {
+  const input = { vat:10, pastryMix:50, ingredients:[{id:"f",name:"Farine",packQty:1000,packPrice:2,packUnit:"g"}],
+    products:{
+      cookie:{name:"Cookie chocolat",recipe:[{ing:"f",qty:500}],portions:4,batchExtra:1,
+        estimate:{ttc:5,ht:4.5,source:"Estimation"}},
+      roll:{name:"Cinnamon roll",cost:1.5}
+    }};
+  const {ok,margins:m} = S.validateMargins(input);
+  assert.ok(ok);
+  assert.deepEqual(S.validateMargins(m).margins,m);
+  const items = [{key:"patisserie",qty:10,ttc:4900,ht:4455},{key:"cookie chocolat",qty:0,ttc:0,ht:0}];
+  const rows = () => S.marginRows(items,m);
+  assert.equal(rows()[0].estimatedMix,true);
+  assert.equal(rows()[0].cost,1);
+  assert.equal(rows()[1].unitMargin,4);
+  assert.equal(rows()[1].estimatedPrice,true);
+  assert.equal(S.marginTotals(rows()).margin,3455);
+  assert.equal(S.marginTotals(rows()).ht,4455);
+  const actual = S.marginRows([{key:"cookie chocolat",qty:2,ttc:800,ht:700}],m)[0];
+  assert.equal(actual.unitHt,3.5);
+  assert.equal(actual.unitMargin,3);
+  m.pastryMix = 75;
+  assert.equal(rows()[0].cost,.75);
+  m.ingredients[0].packPrice = 6;
+  assert.equal(rows()[0].cost,1.125);
+  delete m.products["cinnamon roll"];
+  assert.equal(rows()[0].cost,null);
+  m.pastryMix = 100;
+  assert.equal(rows()[0].cost,1);
+  m.pastryMix = 0;
+  assert.equal(rows()[0].cost,null);
+  m.products.patisserie = {cost:2};
+  assert.equal(rows()[0].cost,2);
+  assert.ok(!rows()[0].estimatedMix);
+  delete m.products.patisserie;
+  delete m.pastryMix;
+  assert.equal(rows()[0].cost,null);
+  for (const pastryMix of [101,-1,1.5,"50"]) assert.ok(!S.validateMargins({...input,pastryMix}).ok);
+  input.products.cookie.batchExtra = -1;
+  assert.ok(!S.validateMargins(input).ok);
+  input.products.cookie.batchExtra = 0;
+  input.products.cookie.estimate.ht = 8;
+  assert.ok(!S.validateMargins(input).ok);
+});
+
+test("Le point mort reste suspendu quand une provision est à confirmer", () => {
+  const {margins} = S.validateMargins({vat:10,fixedProvisional:true,fixedMonthly:1500});
+  assert.equal(margins.fixedPartial,true);
+  assert.equal(margins.fixedProvisional,true);
+});

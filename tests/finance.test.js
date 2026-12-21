@@ -167,3 +167,17 @@ test("Coûts Qonto : charges nettes par mois, hors caisse, transferts et règlem
   assert.equal(totals()["2026-11"].Fixe,2000);
   for(const amount of [-1,1.1,null])assert.throws(()=>finance.edit(view(),notes,{action:"monthly",lines:[{...monthly,amount}]}));
 });
+
+test("Échéances trimestrielles : mensualiser les provisions hors des flux réels", () => {
+  const notes={}, view=finance.reconcile({rows:[]},null,notes);
+  const rent={label:"Loyer",amount:300000,months:3,basis:"À confirmer",detail:"Début du trimestre"};
+  const lines=[rent,{...rent,months:1,amount:2000,basis:"Sans TVA"},{...rent,months:12,amount:12000,basis:"HT"},
+    {...rent,months:6,amount:10000,basis:"TTC"}];
+  finance.edit(view,notes,{action:"monthly",lines});
+  assert.equal(notes.monthly[0].months,3);
+  assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:3000,pending:100000,gross:1667});
+  assert.deepEqual(finance.costMonths(view.rows),{});
+  notes.monthly[0].basis="HT";
+  assert.deepEqual(finance.monthlyBudget(notes.monthly),{net:103000,pending:0,gross:1667});
+  for(const months of [0,null,1.1,13,"3"])assert.throws(()=>finance.edit(view,notes,{action:"monthly",lines:[{...rent,months}]}));
+});

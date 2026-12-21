@@ -179,7 +179,8 @@
   function costOf(entry, ingredients) {
     if (!entry) return null;
     if (entry.recipe && entry.recipe.length) {
-      var byId = {}, total = 0;
+      var byId = {}, total = Number(entry.batchExtra || 0);
+      if (!Number.isFinite(total) || total < 0) return null;
       (ingredients || []).forEach(function (i) { byId[i.id] = i; });
       for (var i = 0; i < entry.recipe.length; i++) {
         var line = entry.recipe[i], price = unitPrice(byId[line.ing]);
@@ -192,6 +193,20 @@
     return entry.cost != null && entry.cost !== "" && isFinite(entry.cost) ? Number(entry.cost) : null;
   }
 
+  // La caisse regroupe les pâtisseries. Pondérer les recettes sans créer de ventes.
+  // Une fiche renseignée directement pour la touche de caisse reste prioritaire.
+  function recipeParts(m, key) {
+    var products = m.products || {}, direct = products[key];
+    if (key !== "patisserie" || m.pastryMix == null ||
+        (direct && (direct.recipe && direct.recipe.length || direct.cost != null && direct.cost !== ""))) {
+      return [{ entry: direct, share: 1, key: key }];
+    }
+    var share = m.pastryMix / 100;
+    return [{ key: "cookie chocolat", share: share }, { key: "cinnamon roll", share: 1 - share }]
+      .filter(function (p) { return p.share > 0; })
+      .map(function (p) { return { entry: products[p.key], key: p.key, share: p.share }; });
+  }
+
   /**
    * Lignes de marge par produit vendu : prix moyen, coût, marge unitaire HT, coût matière (% du prix HT),
    * marge totale sur la période. Les produits sans coût ont `cost: null`.
@@ -199,10 +214,17 @@
   function marginRows(productList, margins) {
     var m = margins || {}, entries = m.products || {};
     return productList.map(function (p) {
-      var cost = costOf(entries[p.key], m.ingredients);
-      var unitHt = p.qty ? p.ht / p.qty / 100 : 0;
-      var row = { key: p.key, name: p.name, cat: p.cat || null, qty: p.qty, ttc: p.ttc, ht: p.ht, unitTtc: p.qty ? p.ttc / p.qty / 100 : 0, unitHt: unitHt, cost: cost,
+      var parts = recipeParts(m, p.key);
+      var cost = parts.reduce(function (sum, part) {
+        var amount = costOf(part.entry, m.ingredients);
+        return amount == null || sum == null ? null : sum + amount * part.share;
+      }, 0);
+      var ref = entries[p.key] && entries[p.key].estimate;
+      var unitHt = p.qty ? p.ht / p.qty / 100 : ref ? ref.ht : 0;
+      var row = { key: p.key, name: p.name, cat: p.cat || null, qty: p.qty, ttc: p.ttc, ht: p.ht, unitTtc: p.qty ? p.ttc / p.qty / 100 : ref ? ref.ttc : 0, unitHt: unitHt, cost: cost,
         unitBase: p.baseQty ? p.base / p.baseQty / 100 : null };
+      if (ref && !p.qty) row.estimatedPrice = true;
+      if (parts[0].key !== p.key) row.estimatedMix = true;
       if (cost != null) {
         row.unitMargin = unitHt - cost;
         row.foodCost = unitHt ? cost / unitHt : null;
@@ -322,8 +344,19 @@
         if (!(q > 0)) errors.push("Recette de « " + (e.name || k) + " » : quantité invalide");
         return { ing: l.ing, qty: q > 0 ? q : 0 };
       });
-      if (cost == null && !recipe.length) return;
+      if (cost == null && !recipe.length && !e.estimate) return;
       products[key] = { name: String(e.name || k).slice(0, 80), cost: cost != null ? Math.round(cost * 10000) / 10000 : null, recipe: recipe };
+      if (e.estimate) {
+        var ht = e.estimate.ht, ttc = e.estimate.ttc;
+        if (!(Number.isFinite(ht) && Number.isFinite(ttc) && ht > 0 && ht <= ttc && ttc < 1000))
+          errors.push("Prix de référence invalide pour « " + key + " »");
+        else products[key].estimate = { ht: ht, ttc: ttc, source: String(e.estimate.source || "").slice(0, 80) };
+      }
+      if (recipe.length && e.batchExtra != null) {
+        var extra = Number(e.batchExtra);
+        if (!(extra >= 0 && extra < 1000)) errors.push("Supplément par préparation invalide pour « " + key + " »");
+        else products[key].batchExtra = Math.round(extra * 100) / 100;
+      }
       if (recipe.length && e.portions != null) {
         var portions = Number(e.portions);
         if (!Number.isSafeInteger(portions) || portions < 1) errors.push("Nombre de portions invalide pour « " + (e.name || k) + " »");
@@ -331,7 +364,12 @@
       }
     });
     var margins = { vat: vat, fixedMonthly: fixed != null ? Math.round(fixed * 100) / 100 : null, families: families, ingredients: ingredients, products: products };
-    if (m.fixedPartial === true) margins.fixedPartial = true;
+    if (m.pastryMix != null) {
+      if (Number.isInteger(m.pastryMix) && m.pastryMix >= 0 && m.pastryMix <= 100) margins.pastryMix = m.pastryMix;
+      else errors.push("Part de cookies entre 0 et 100 % attendue");
+    }
+    if (m.fixedProvisional === true) margins.fixedProvisional = true;
+    if (m.fixedPartial === true || margins.fixedProvisional) margins.fixedPartial = true;
     return { ok: !errors.length, errors: errors, margins: margins };
   }
 
@@ -341,6 +379,6 @@
     emptyDetail: emptyDetail, addSale: addSale, mergeDetail: mergeDetail, NO_CAT: NO_CAT,
     FAMILIES: FAMILIES, FAMILY: FAMILY, guessFamily: guessFamily, familyOf: familyOf, familyRows: familyRows, attach: attach, salesWith: salesWith,
     summarize: summarize, previous: previous, delta: delta, UNITS: UNITS, unitPrice: unitPrice, costOf: costOf,
-    marginRows: marginRows, marginTotals: marginTotals, foodCostLevel: foodCostLevel, validateMargins: validateMargins
+    recipeParts: recipeParts, marginRows: marginRows, marginTotals: marginTotals, foodCostLevel: foodCostLevel, validateMargins: validateMargins
   };
 });
