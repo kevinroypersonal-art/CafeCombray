@@ -246,16 +246,50 @@ details > summary { cursor: pointer; font-weight: 600; font-size: .875rem; }
 .data input, .data select { margin: 0; }
 .data tr.is-open td { border-bottom: 0; background: var(--sage-100); }
 .data .tag { margin: 0 0 0 .4rem; }
+.margin-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+.margin-heading h2 { margin: 0; }
+.margin-toggle {
+  display: inline-flex; gap: .6rem; align-items: center; cursor: pointer; color: var(--green-700);
+  font: 600 .8125rem var(--sans); background: transparent; padding: .3rem 0; border: 0;
+}
+.margin-toggle::after { content: ""; width: .42rem; height: .42rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+.margin-toggle[aria-expanded=true]::after { transform: translateY(2px) rotate(225deg); }
+.margin-toggle:hover { text-decoration: underline; text-underline-offset: 3px; }
+.page__head > .margin-toggle { align-self: center; padding: .5rem .85rem; border: 1px solid var(--line); border-radius: 8px; }
+.margin-settings { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; }
+.margin-settings input:not([type=checkbox]) { display: block; max-width: 12rem; }
+.margin-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.margin-stats .stat { display: flex; flex-direction: column; }
+.margin-stats .stat__value { margin-top: auto; padding-top: .35rem; font-variant-numeric: tabular-nums; }
+.margin-stats .margin-toggle { padding: 0; }
+.margin-stats .stat:first-child { background: var(--sage-100); }
+.margin-categories, .pastry-notes { margin-top: .85rem; }
+.pastry-notes .toolbar { align-items: center; }
 .pastry-list { container-type: inline-size; }
+.pastry-list .recipe-action { text-align: right; }
+.pastry-list .data tr:last-child td { border-bottom: 0; }
+.pastry-list .data td:nth-child(4) { font-weight: 600; color: var(--green-700); }
+@media (max-width: 760px), (min-width: 960px) and (max-width: 1090px) {
+  .margin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .margin-stats .stat { padding: .75rem; }
+  .margin-stats .stat__label { font-size: .6875rem; letter-spacing: .04em; }
+  .margin-stats .stat__value { font-size: 1.25rem; }
+  .margin-stats .stat__hint, .margin-stats .margin-toggle { font-size: .75rem; }
+}
 @container (max-width: 880px) {
-  .pastry-list .data, .pastry-list tbody { display: block; }
+  .pastry-list .data { display: block; }
   .pastry-list thead { position: absolute; clip-path: inset(100%); width: 1px; overflow: hidden; }
-  .pastry-list tbody { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem; }
-  .pastry-list tr { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: .6rem; border: 1px solid var(--line); border-radius: .6rem; }
-  .pastry-list td { border: 0; padding: .3rem; }
-  .pastry-list td:last-child { grid-area: 1 / 2; }
-  .pastry-list .num { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: .25rem; }
-  .pastry-list .num::before { content: attr(data-label); color: var(--muted); }
+  .pastry-list tbody { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); column-gap: 1.25rem; }
+  .pastry-list tr { display: grid; grid-template-columns: repeat(4,1fr); align-items: center; padding: .55rem 0; border-top: 1px solid var(--line); }
+  .pastry-list td { border: 0; padding: .2rem; }
+  .pastry-list td:first-child { grid-column: 1 / 4; }
+  .pastry-list td:last-child { grid-area: 1 / 4; justify-self: end; }
+  .pastry-list .num { text-align: left; font-size: .8125rem; }
+  .pastry-list .num::before { display: block; content: attr(data-label); color: var(--muted); font-weight: 400; font-size: .6875rem; }
+  .pastry-list--full .num { grid-column: span 2; }
+}
+@container (max-width: 315px) {
+  .pastry-list .num { grid-column: span 2; }
 }
 .cost-input { width: 6rem; text-align: right; }
 .fc { display: inline-block; min-width: 3.2rem; padding: .1rem .4rem; border-radius: 4px; font-weight: 600; font-size: .8125rem; text-align: center; }

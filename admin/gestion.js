@@ -17,6 +17,7 @@
     loading: false, error: null,
     syncing: false, syncText: null,
     margins: null, marginsVersion: null, marginsSaved: null, marginsError: null, saving: false, saveErrors: null,
+    panels: {},
     period: "7j", open: {}              // lignes de recette dépliées (Marges)
   };
 
@@ -500,8 +501,35 @@
     G.margins.fixedMonthly = cents / 100;
     G.margins.fixedProvisional = !!provisional;
     G.margins.fixedPartial = true;
+    G.panels.settings = true;
     A.go("marges");
   };
+
+  function panelButton(id, label) {
+    return h("button", { type:"button", class:"margin-toggle", "data-fid":"margin-" + id,
+      "aria-expanded":String(!!G.panels[id]), onclick:function () {
+        G.panels[id] = !G.panels[id]; A.render();
+      } }, label);
+  }
+
+  function marginSettings(m) {
+    return h("div", { class:"card margin-settings" },
+      h("label", null, m.fixedProvisional ? "Budget provisoire / mois (€)" : "Charges fixes HT / mois (€)",
+        h("input", { inputmode:"decimal", value:m.fixedMonthly == null ? "" : String(m.fixedMonthly).replace(".", ","),
+          "aria-label":m.fixedProvisional ? "Budget mensuel provisoire en euros" : "Charges fixes mensuelles HT en euros",
+          oninput:function (e) {
+            var v = e.target.value.replace(/\s/g, "").replace(",", ".");
+            m.fixedMonthly = v === "" ? null : v; edited(false);
+          }, onchange:function () { A.render(); } })),
+      h("label", null, "TVA par défaut (%)",
+        h("input", { type:"number", min:0, max:30, step:0.1, value:m.vat, "aria-label":"TVA par défaut en %",
+          oninput:function (e) { m.vat = Number(e.target.value); edited(false); } })),
+      h("div", null, h("label", { class:"check" },
+        h("input", { type:"checkbox", checked:!!m.fixedPartial, disabled:!!m.fixedProvisional,
+          onchange:function (e) { m.fixedPartial = e.target.checked; edited(true); } }), "Budget incomplet"),
+        h("div", { class:"small muted" }, m.fixedPartial && "Point mort suspendu · ",
+          h("a", { href:"#finances" }, m.fixedProvisional ? "TVA à confirmer dans Finances" : "Finances"))));
+  }
 
   function materialUsage(m, sold, totals) {
     if (!totals.coveredHt) return null;
@@ -515,9 +543,9 @@
         });
       });
     });
-    return h("details", { class:"card" },
-      h("summary", null, "Coûts variables HT sur les ventes chiffrées · " + euros(totals.coveredHt - totals.margin)),
-      h("p", { class:"small muted" }, "Sur " + euros(totals.coveredHt) + " de ventes HT en " + BASIS_DAYS + " jours. Détail théorique des recettes, hors pertes et variations de stock. Le total inclut aussi les provisions par fournée et les coûts unitaires saisis directement."),
+    return h("div", { class:"card" },
+      h("h2", null, "Consommation estimée"),
+      h("p", { class:"small muted" }, "Sur " + euros(totals.coveredHt) + " de ventes HT, hors pertes. Le total inclut aussi les provisions et coûts directs."),
       h("ul", { class:"split-list" }, m.ingredients.filter(function(i){return used.has(i.id);}).map(function(i) {
         var q = used.get(i.id), unit = SM.UNITS[i.packUnit];
         return h("li", null, h("span", null, i.name),
@@ -530,36 +558,39 @@
     var items = rows.filter(function (r) { return m.products[r.key] && m.products[r.key].estimate; });
     if (!items.length) return null;
     var group = rows.find(function (r) { return r.key === "patisserie"; });
-    var labels = ["Vente TTC","Vente HT","Matière HT","Marge HT","Marge / prix HT","Avec 10 % d’invendus"];
+    var details = G.panels.pastries;
+    var labels = ["Prix TTC", "Coût HT", "Marge HT", "Marge (%)"];
+    if (details) labels.push("Prix HT", "10 % d’invendus");
     return h("section", { class:"card" },
-      h("h2", null, "Pâtisseries maison"),
-      h("p", { class:"small muted" }, "Estimations par pièce, hors travail et charges fixes. La dernière colonne simule 10 % d’invendus sans modifier les totaux."),
-      h("div", { class:"table-wrap pastry-list" }, h("table", { class:"data" },
-        h("thead", null, h("tr", null, h("th", null, "Produit et source"),
+      h("div", { class:"margin-heading" }, h("h2", null, "Pâtisseries maison"), panelButton("pastries", "Détails")),
+      h("div", { class:"table-wrap pastry-list" + (details ? " pastry-list--full" : "") }, h("table", { class:"data" },
+        h("thead", null, h("tr", null, h("th", null, "Produit"),
           labels.map(function (label) { return h("th", { class:"num" }, label); }), h("th"))),
         h("tbody", null, items.map(function (r) {
-          var source = r.estimatedPrice ? m.products[r.key].estimate.source : "SumUp · " + A.plural(r.qty, "vente", "ventes") + " sur " + BASIS_DAYS + " j";
-          return h("tr", null, h("td", null, h("b", null, r.name), h("div", { class:"small muted" }, source)),
-            [eur2(r.unitTtc), eur2(r.unitHt), eur2(r.cost), eur2(r.unitMargin),
-              r.foodCost == null ? "—" : pct(1 - r.foodCost, 1), r.foodCost == null ? "—" : pct(1 - r.foodCost / 0.9, 1)
-            ].map(function (v, i) { return h("td", { class:"num", "data-label":labels[i] }, v); }),
-            h("td", null, button("Recette", function () {
+          var source = r.estimatedPrice ? m.products[r.key].estimate.source : "SumUp · " + A.plural(r.qty, "vente", "ventes");
+          var values = [(r.estimatedPrice ? "≈ " : "") + eur2(r.unitTtc), eur2(r.cost), eur2(r.unitMargin),
+            r.foodCost == null ? "—" : pct(1 - r.foodCost, 1)];
+          if (details) values.push(eur2(r.unitHt), r.foodCost == null ? "—" : pct(1 - r.foodCost / 0.9, 1));
+          return h("tr", null, h("td", null, h("b", null, r.name), details && h("div", { class:"small muted" }, source)),
+            values.map(function (v, i) { return h("td", { class:"num", "data-label":labels[i] }, v); }),
+            h("td", { class:"recipe-action" }, button("Recette", function () {
               G.open[r.key] = true; A.render();
               document.getElementById("recipe-" + r.key.replace(/ /g, "-")).scrollIntoView({ block:"center" });
             }, { cls:"btn--light btn--small" })));
         })))),
-      group && h("p", null, "SumUp · Pâtisserie · " + group.qty + " pièces sur " + BASIS_DAYS + " jours. ",
-        group.estimatedMix ? "Coût moyen estimé par pièce · " + eur2(group.cost) : "La fiche de caisse utilise son propre coût."),
-      m.pastryMix != null && (!group || group.estimatedMix) && h("div", { class:"toolbar" },
-        h("label", { class:"inline-input" }, "Part estimée de cookies",
-          h("input", { type:"number", min:0, max:100, step:1, value:m.pastryMix, style:"width:5rem",
-            onchange:function (e) { if (e.target.value && e.target.validity.valid) m.pastryMix = Number(e.target.value); edited(true); } }), "%"),
-        h("span", { class:"small muted" }, "Cinnamon rolls · " + (100 - m.pastryMix) + " %")),
-      h("p", { class:"small muted" }, "La touche « Pâtisserie » ne distingue pas les recettes. La répartition estime uniquement la consommation de matières. Les ventes et les montants HT restent ceux de SumUp."));
+      details && h("div", { class:"pastry-notes small muted" },
+        "Estimations par pièce hors main-d’œuvre et charges fixes. Les 10 % d’invendus sont simulés.",
+        group && h("div", null, "SumUp · Pâtisserie · " + group.qty + " pièces · " + eur2(group.cost) + " de coût unitaire" +
+          (group.estimatedMix ? " estimé" : "")),
+        m.pastryMix != null && (!group || group.estimatedMix) && h("div", { class:"toolbar" },
+          h("label", { class:"inline-input" }, "Part estimée de cookies",
+            h("input", { type:"number", min:0, max:100, step:1, value:m.pastryMix, style:"width:5rem",
+              onchange:function (e) { if (e.target.value && e.target.validity.valid) m.pastryMix = Number(e.target.value); edited(true); } }), "%"),
+          h("span", null, "Cinnamon rolls · " + (100 - m.pastryMix) + " %"))));
   }
 
   A.VIEWS.marges = function () {
-    var title = "Marges", sub = "Coût de revient de chaque produit (recette ou coût d'achat, pour un livre son prix d'achat HT), familles et charges fixes. Prix et quantités : caisse SumUp, " + BASIS_DAYS + " derniers jours.";
+    var title = "Marges", sub = "SumUp · " + BASIS_DAYS + " derniers jours";
     var guard = marginsGuard(title, sub);
     if (guard) return guard;
     var m = G.margins, pr = productRows(), rows = pr.rows;
@@ -570,24 +601,23 @@
     function entry(key, name) { return m.products[key] || (m.products[key] = { name: name, cost: null, recipe: [] }); }
 
     return [
-      head(title, sub),
+      head(title, sub, panelButton("settings", "Réglages")),
       saveBar(),
-      h("div", { class: "stats" },
-        statBox("Marge brute HT (" + BASIS_DAYS + " j)", totals.rate == null ? "—" : euros(totals.margin), totals.rate == null ? null : "Taux de marge " + pct(totals.rate)),
-        statBox("Charges fixes / mois", h("label", { class: "inline-input" }, h("input", { inputmode: "decimal", value: m.fixedMonthly != null ? String(m.fixedMonthly).replace(".", ",") : "", placeholder: "0", style: "width:7rem", "aria-label": m.fixedProvisional ? "Budget mensuel provisoire en euros" : "Charges fixes mensuelles HT en euros",
-            oninput: function (e) { var v = e.target.value.replace(/\s/g, "").replace(",", "."); m.fixedMonthly = v === "" ? null : v; edited(false); }, onchange: function () { A.render(); } }), m.fixedProvisional ? " €" : " € HT"),
-          m.fixedProvisional ? "Budget provisoire, TVA à confirmer dans Finances. Point mort suspendu." : m.fixedPartial ? "Budget incomplet. Point mort suspendu." : be && !be.missingRate ? "Point mort : " + euros(be.target) + " HT par mois (taux de marge " + pct(be.rate) + ")"
-            : be && be.missingRate ? "Point mort calculé quand 60 % du CA est chiffré (" + pct(be.coverage) + " aujourd'hui)" : "Loyer, salaires chargés, énergie, abonnements…"),
-        statBox("Couverture", pct(totals.coverage), totals.missing ? A.plural(totals.missing, "produit vendu sans coût", "produits vendus sans coût") : "Tous les produits vendus sont chiffrés"),
-        statBox("TVA par défaut", h("label", { class: "inline-input" }, h("input", { type: "number", min: 0, max: 30, step: 0.1, value: m.vat, "aria-label": "TVA par défaut en %", oninput: function (e) { m.vat = Number(e.target.value); edited(false); } }), " %"), "Si la caisse ne la précise pas")),
-      h("p", null, h("label", {class:"check"}, h("input", {type:"checkbox", checked:!!m.fixedPartial, disabled:!!m.fixedProvisional,
-        onchange:function(e){ m.fixedPartial = e.target.checked; edited(true); }}),
-        "Charges fixes partielles · suspendre le point mort tant que le budget reste incomplet")),
+      G.panels.settings && marginSettings(m),
+      h("div", { class:"stats margin-stats" },
+        statBox("Marge brute HT", totals.rate == null ? "—" : euros(totals.margin),
+          totals.rate == null ? null : pct(totals.rate) + " du CA couvert"),
+        statBox("Coûts variables HT", totals.coveredHt ? euros(totals.coveredHt - totals.margin) : "—",
+          totals.coveredHt ? panelButton("usage", "Consommation") : null),
+        statBox("Charges fixes / mois", m.fixedMonthly == null || !Number.isFinite(Number(m.fixedMonthly)) ? "—" : eur2(Number(m.fixedMonthly)) + (m.fixedProvisional ? "" : " HT"),
+          m.fixedProvisional ? "Budget provisoire" : m.fixedPartial ? "Point mort suspendu" :
+            be && !be.missingRate ? "Point mort · " + euros(be.target) + " HT" : be ? "Couverture requise · 60 %" : null),
+        statBox("CA couvert", totals.ht ? pct(totals.coverage) : "—", totals.missing ? A.plural(totals.missing, "coût manquant", "coûts manquants") : totals.ht ? "Coûts complets" : null)),
+      G.panels.usage && materialUsage(m,sold,totals),
       pastries(m,rows),
-      materialUsage(m,sold,totals),
-      h("div", { class: "grid2" },
-        h("div", { class: "card" }, h("h2", null, "Marge par famille"),
-          !famRows.length ? h("p", { class: "empty" }, "Pas encore de ventes lues.") : h("div", { class: "table-wrap" }, h("table", { class: "data" },
+      h("div", { class:"card" },
+        h("div", { class:"margin-heading" }, h("h2", null, "Marges par famille"), panelButton("categories", "Catégories")),
+        !famRows.length ? h("p", { class: "empty" }, "Pas encore de ventes lues.") : h("div", { class: "table-wrap" }, h("table", { class: "data" },
             h("thead", null, h("tr", null, h("th", null, "Famille"), h("th", { class: "num" }, "CA HT"), h("th", { class: "num" }, "Marge HT"), h("th", { class: "num" }, "Coût moyen"), h("th", { class: "num" }, "Repère"))),
             h("tbody", null, famRows.map(function (f) {
               var c = SM.FAMILY[f.id].cost;
@@ -595,23 +625,21 @@
                 h("td", { class: "num" }, f.rate == null ? "—" : euros(f.margin)), h("td", { class: "num" }, f.rate == null ? "—" : foodCostTag(1 - f.rate, f.id)),
                 h("td", { class: "num small muted" }, "≤ " + pct(c[0])));
             })))),
-          h("p", { class: "small muted" }, "Coût moyen : part du prix HT. Le repère dépend de la famille : un livre se revend avec 30 à 36 % de marge, une boisson bien plus.")),
-        h("div", { class: "card" }, h("h2", null, "Catégories de la caisse"),
+        G.panels.categories && h("div", { class:"margin-categories" },
           !cats.length ? h("p", { class: "empty" }, "Aucune catégorie lue dans SumUp pour l'instant.") : h("ul", { class: "split-list" }, cats.map(function (c) {
             var set = m.families[c], cur = SM.familyOf(c, m.families);
             return h("li", null, h("span", null, c), h("select", { "aria-label": "Famille de " + c, onchange: function (e) { m.families[c] = e.target.value; edited(true); } },
               SM.FAMILIES.map(function (f) { return h("option", { value: f.id, selected: f.id === cur }, f.label); })),
-              h("span", { class: "muted small" }, set ? "" : cur === "autre" ? "à ranger" : "deviné"));
+              h("span", { class: "muted small" }, set ? "" : cur === "autre" ? "à ranger" : "auto"));
           })),
-          h("p", { class: "small muted" }, "Les catégories viennent des produits de la caisse SumUp. Les montants libres sont toujours dans « Autre »."))),
-      h("div", { class: "alert alert--info" }, "Les achats et mensualités Qonto sont détaillés dans ",
-        h("a", { href: "#finances" }, "Finances → Coûts"), ". Pour le point mort, saisissez une seule fois le budget fixe global HT. Les coûts variables sont calculés à partir des ",
-        h("a", { href: "#ingredients" }, "ingrédients"), " consommés par vente."),
-      h("div", { class: "card" }, h("div", { class: "table-wrap" }, h("table", { class: "data data--margins" },
+          h("span", { class: "small muted" }, "Montants libres · Autre"))),
+      h("div", { class: "card" },
+        h("div", { class:"margin-heading" }, h("h2", null, "Produits"), h("a", { class:"small", href:"#ingredients" }, "Ingrédients")),
+        h("div", { class: "table-wrap" }, h("table", { class: "data data--margins" },
         h("thead", null, h("tr", null, h("th", null, "Produit"), h("th", { class: "num" }, "Prix TTC"), h("th", { class: "num" }, "Coût HT"), h("th", { class: "num" }, "Coût matière"), h("th", { class: "num" }, "Marge / unité HT"), h("th", { class: "num" }, "Vendus"), h("th", { class: "num" }, "Marge " + BASIS_DAYS + " j"), h("th"))),
         h("tbody", null, rows.map(function (r) {
           var e = m.products[r.key], hasRecipe = e && e.recipe && e.recipe.length, isOpen = G.open[r.key];
-          var costCell = hasRecipe ? h("span", { title: "Calculé depuis la recette" }, eur2(r.cost), h("span", { class: "tag tag--info", style: "margin:0 0 0 .4rem" }, "recette"))
+          var costCell = hasRecipe ? eur2(r.cost)
             : h("input", { class: "cost-input", inputmode: "decimal", value: e && e.cost != null ? String(e.cost).replace(".", ",") : "", placeholder: r.estimatedMix ? eur2(r.cost) : "0,00", "aria-label": "Coût HT de " + r.name,
                 oninput: function (ev) { var v = ev.target.value.trim(); var x = entry(r.key, r.name); x.cost = v === "" ? null : v.replace(",", "."); edited(false); },
                 onchange: function () { A.render(); } });
@@ -628,7 +656,7 @@
           // La fiche n'est créée qu'au premier ingrédient ajouté : déplier une ligne ne modifie rien.
           var x = m.products[r.key] || { name: r.name, cost: null, recipe: [] };
           var editor = h("tr", { class: "recipe-row" }, h("td", { colspan: 8 }, h("div", { class: "recipe" },
-            h("p", { class: "small muted" }, "Saisissez les quantités de la préparation entière. Le coût unitaire est divisé par le nombre de portions vendables."),
+            h("p", { class: "small muted" }, "Quantités pour la préparation entière."),
             hasRecipe ? h("label", { class: "inline-input" }, "Portions par préparation",
               h("input", { type:"number", min:1, step:1, style:"max-width:6rem", value:x.portions == null ? 1 : x.portions,
                 oninput:function (ev) { x.portions = Number(ev.target.value); edited(false); }, onchange:function () { A.render(); } })) : null,
@@ -648,7 +676,7 @@
               }),
             h("div", { class: "toolbar" },
               m.ingredients.length ? button("+ Ingrédient", function () { m.products[r.key] = x; x.recipe.push({ ing: m.ingredients[0].id, qty: 0 }); edited(true); }, { cls: "btn--light btn--small" }) : null,
-              hasRecipe ? button("Supprimer la recette (coût saisi à la main)", function () { x.recipe = []; delete x.portions; delete x.batchExtra; edited(true); }, { cls: "btn--light btn--small" }) : null))));
+              hasRecipe ? button("Supprimer la recette", function () { x.recipe = []; delete x.portions; delete x.batchExtra; edited(true); }, { cls: "btn--light btn--small" }) : null))));
           return [main, editor];
         })))))
     ];
