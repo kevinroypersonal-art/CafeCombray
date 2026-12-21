@@ -35,6 +35,10 @@
     {
       "path": "/api/cron/sumup",
       "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron/finance",
+      "schedule": "30 4 * * *"
     }
   ],
   "functions": {
@@ -42,6 +46,12 @@
       "maxDuration": 60
     },
     "api/cron/sumup.js": {
+      "maxDuration": 300
+    },
+    "api/admin/finance.js": {
+      "maxDuration": 60
+    },
+    "api/cron/finance.js": {
       "maxDuration": 300
     }
   }

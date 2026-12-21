@@ -177,3 +177,18 @@ test("familles, ventes associées et TVA par taux", () => {
   const m = S.validateMargins({ vat: 10, fixedMonthly: "4 500".replace(" ", ""), families: { Librairie: "livres", X: "inconnue" } });
   assert.equal(m.margins.fixedMonthly, 4500); assert.deepEqual(m.margins.families, { Librairie: "livres" });
 });
+
+test("Pâtisserie maison : coût unitaire par portion, sans changer les recettes historiques",()=>{
+  const input={vat:10,ingredients:[{id:"oeufs",name:"Œufs",packUnit:"piece",packQty:12,packPrice:3.60}],
+    products:{cake:{name:"Cake",recipe:[{ing:"oeufs",qty:4}],portions:8}}};
+  const {margins,ok}=S.validateMargins(input);
+  assert.ok(ok);
+  assert.equal(S.costOf(margins.products.cake,margins.ingredients),0.15);
+  delete input.products.cake.portions;
+  assert.equal(S.costOf(input.products.cake,input.ingredients),1.2);
+  for(const portions of [0,1.5,-1]){
+    input.products.cake.portions=portions;
+    assert.equal(S.validateMargins(input).ok,false);
+    assert.equal(S.costOf(input.products.cake,input.ingredients),null);
+  }
+});

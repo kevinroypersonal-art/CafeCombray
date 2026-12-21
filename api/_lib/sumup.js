@@ -16,7 +16,7 @@ async function get(path, query) {
   const doFetch = globalThis.__sumupFetch || fetch; // le serveur local et les tests branchent un faux SumUp
   const url = "https://api.sumup.com" + path + (query ? "?" + query : "");
   for (let attempt = 0; ; attempt++) {
-    const res = await doFetch(url, { headers: { Authorization: "Bearer " + (process.env.SUMUP_API_KEY || "demo"), Accept: "application/json", "User-Agent": UA } });
+    const res = await doFetch(url, { redirect: "error", signal: AbortSignal.timeout(15000), headers: { Authorization: "Bearer " + (process.env.SUMUP_API_KEY || "demo"), Accept: "application/json", "User-Agent": UA } });
     if (res.ok) return res.json();
     if ((res.status === 429 || res.status >= 500) && attempt < 4) {
       const after = Number(res.headers.get("retry-after"));
@@ -109,4 +109,9 @@ function normalizeSale(s) {
   return { ts, items };
 }
 
-module.exports = { configured, merchantCode, payments, salesPage, normalizeSale, SumUpError };
+async function payouts(code, start, end) {
+  const query = new URLSearchParams({ start_date: start, end_date: end, limit: "9999", format: "json" });
+  return get("/v1.0/merchants/" + encodeURIComponent(code) + "/payouts", query);
+}
+
+module.exports = { configured, merchantCode, payments, payouts, salesPage, normalizeSale, SumUpError };

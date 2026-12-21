@@ -62,7 +62,7 @@ function secureFlag(req) {
 }
 
 function sessionCookie(req, name) {
-  const token = sign({ name, exp: Math.floor(Date.now() / 1000) + MAX_AGE });
+  const token = sign({ name, sid: crypto.randomUUID(), exp: Math.floor(Date.now() / 1000) + MAX_AGE });
   return `${COOKIE}=${token}; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=${MAX_AGE}${secureFlag(req)}`;
 }
 

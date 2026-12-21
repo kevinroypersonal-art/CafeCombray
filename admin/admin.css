@@ -259,3 +259,33 @@ details > summary { cursor: pointer; font-weight: 600; font-size: .875rem; }
 .steps { padding-left: 1.2rem; }
 .steps li { margin-bottom: .4rem; }
 code { font-size: .8125rem; background: var(--sage-100); padding: .05rem .35rem; border-radius: 4px; }
+
+/* Finances */
+.fin-login { max-width: 28rem; display: grid; gap: .85rem; }
+.fin-login h2, .fin-login p, .fin-tools h2 { margin: 0; }
+.fin-login .btn { justify-content: center; }
+.fin-tools, .fin-tabs, .fin-edit { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin-bottom: 1rem; }
+.fin-tools select { width: auto; max-width: 100%; margin: 0; }
+.fin-edit { margin: .65rem 0; }
+.fin-edit select { width: min(100%, 22rem); }
+.fin-line, .fin-entry summary { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; padding: .5rem 0; font-size: .875rem; overflow-wrap: anywhere; }
+.fin-line b, .fin-entry b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fin-bar { display: block; width: 100%; font: inherit; cursor: pointer; color: var(--ink); background: transparent; padding: 0; margin: .4rem 0; border: 0; text-align: left; }
+.fin-bar > span, .fin-bar i { display: block; height: .45rem; background: var(--sage-100); border-radius: 6px; }
+.fin-bar i { background: var(--green-700); }
+.fin-bar:hover i { background: var(--gold-deep); }
+.fin-entry { border-top: 1px solid var(--line); padding: .35rem 0; }
+.fin-entry summary { cursor: pointer; }
+.fin-entry summary > span { flex: 1; }
+.fin-entry summary::before { content: "▸"; color: var(--gold-deep); }
+.fin-entry[open] summary::before { content: "▾"; }
+.fin-entry[open] { background: var(--sage-100); padding: .7rem; border-radius: .5rem; }
+@media (max-width: 540px) {
+  .fin-tabs { display: grid; grid-template-columns: repeat(2, 1fr); gap: .4rem; }
+  .fin-tabs .btn { font-size: .75rem; justify-content: center; padding: .55rem .2rem; }
+  .fin-entry summary { gap: .45rem; font-size: .8125rem; }
+}
+.fin-budget { display:grid; grid-template-columns: minmax(0,2fr) minmax(7rem,1fr) minmax(7rem,1fr) auto; gap:.4rem; align-items:center; padding:.7rem 0; border-top:1px solid var(--line); }
+.fin-budget input[name="detail"] { grid-column:1/-1; }
+.fin-budget > * { min-width:0; margin:0; }
+@media (max-width:680px) { .fin-budget { grid-template-columns:repeat(2,minmax(0,1fr)); } }

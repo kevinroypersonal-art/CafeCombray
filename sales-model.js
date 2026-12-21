@@ -186,7 +186,8 @@
         if (price == null || !(line.qty > 0)) return null;
         total += price * line.qty;
       }
-      return total;
+      var portions = entry.portions == null ? 1 : Number(entry.portions);
+      return Number.isSafeInteger(portions) && portions > 0 ? total / portions : null;
     }
     return entry.cost != null && entry.cost !== "" && isFinite(entry.cost) ? Number(entry.cost) : null;
   }
@@ -323,8 +324,15 @@
       });
       if (cost == null && !recipe.length) return;
       products[key] = { name: String(e.name || k).slice(0, 80), cost: cost != null ? Math.round(cost * 10000) / 10000 : null, recipe: recipe };
+      if (recipe.length && e.portions != null) {
+        var portions = Number(e.portions);
+        if (!Number.isSafeInteger(portions) || portions < 1) errors.push("Nombre de portions invalide pour « " + (e.name || k) + " »");
+        else if (portions > 1) products[key].portions = portions;
+      }
     });
-    return { ok: !errors.length, errors: errors, margins: { vat: vat, fixedMonthly: fixed != null ? Math.round(fixed * 100) / 100 : null, families: families, ingredients: ingredients, products: products } };
+    var margins = { vat: vat, fixedMonthly: fixed != null ? Math.round(fixed * 100) / 100 : null, families: families, ingredients: ingredients, products: products };
+    if (m.fixedPartial === true) margins.fixedPartial = true;
+    return { ok: !errors.length, errors: errors, margins: margins };
   }
 
   return {

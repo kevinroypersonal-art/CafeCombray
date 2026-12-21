@@ -14,6 +14,7 @@
   var TABS = [
     { id: "accueil", group: "", label: "Accueil" },
     { id: "ventes", group: "Gestion", label: "Ventes" },
+    { id: "finances", group: "Gestion", label: "Finances" },
     { id: "marges", group: "Gestion", label: "Marges" },
     { id: "ingredients", group: "Gestion", label: "Ingrédients" },
     { id: "carte", group: "Le café", label: "Carte" },
@@ -31,7 +32,7 @@
   };
 
   /** Points d'extension, remplis par admin/gestion.js (ventes et marges). */
-  var HOOKS = { todos: [], stats: [], counts: [], dirty: [], ready: [] };
+  var HOOKS = { todos: [], stats: [], counts: [], dirty: [], ready: [], logout: [] };
   function hook(name) { var args = [].slice.call(arguments, 1); return HOOKS[name].map(function (f) { return f.apply(null, args); }); }
 
   /* ── Outils ─────────────────────────────────────────── */
@@ -651,11 +652,12 @@
   async function logoutNow() {
     if (hook("dirty").some(Boolean) && !confirm("Les coûts modifiés ne sont pas enregistrés et seront perdus. Se déconnecter ?")) return;
     if (pending() && !confirm("Des modifications ne sont pas publiées. Elles restent en brouillon sur cet appareil. Se déconnecter ?")) return;
-    await api("DELETE", "/api/admin/session").catch(function () {});
+    await api("DELETE", "/api/admin/session", {}).catch(function () {});
     S.user = null; renderLogin();
   }
 
   function renderLogin(message) {
+    hook("logout");
     var name = h("input", { name: "name", autocomplete: "given-name", required: true, maxlength: 30, value: localStorage.getItem(NAME_KEY) || "" });
     var pass = h("input", { name: "password", type: "password", autocomplete: "current-password", required: true });
     var err = h("div", { class: "alert alert--error", role: "alert", hidden: !message && S.configured }, message || (!S.configured ? "Administration non configurée : définissez ADMIN_PASSWORD (12 caractères au moins) dans les variables d'environnement Vercel." : ""));

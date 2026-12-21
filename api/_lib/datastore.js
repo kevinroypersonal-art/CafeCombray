@@ -30,7 +30,7 @@ async function rest(pathname, init = {}) {
 
 /* ── Local ── */
 function localRead(name) { const p = path.join(LOCAL_DIR, name); return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null; }
-function localWrite(name, data) { fs.mkdirSync(LOCAL_DIR, { recursive: true }); fs.writeFileSync(path.join(LOCAL_DIR, name), JSON.stringify(data, null, 1)); }
+function localWrite(name, data) { fs.mkdirSync(LOCAL_DIR, { recursive: true }); fs.writeFileSync(path.join(LOCAL_DIR, name), JSON.stringify(data, null, 1), { mode: 0o600 }); }
 
 /* ── Jours de ventes ── */
 
