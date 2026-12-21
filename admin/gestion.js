@@ -17,7 +17,7 @@
     loading: false, error: null,
     syncing: false, syncText: null,
     margins: null, marginsVersion: null, marginsSaved: null, marginsError: null, saving: false, saveErrors: null,
-    panels: {},
+    panels: {}, breakEvenMonth: null,
     period: "7j", open: {}              // lignes de recette dépliées (Marges)
   };
 
@@ -70,7 +70,11 @@
       G.margins = r.margins; G.marginsVersion = r.version; G.marginsSaved = JSON.stringify(r.margins); G.marginsError = null;
     } catch (e) { G.marginsError = e.message; }
   }
-  function marginsDirty() { return !!G.margins && JSON.stringify(SM.validateMargins(G.margins).margins) !== G.marginsSaved; }
+  function marginsDirty() {
+    if (!G.margins) return false;
+    var checked = SM.validateMargins(G.margins);
+    return !checked.ok || JSON.stringify(checked.margins) !== G.marginsSaved;
+  }
 
   async function saveMargins() {
     var checked = SM.validateMargins(G.margins);
@@ -236,17 +240,6 @@
   function families() { return (G.margins && G.margins.families) || {}; }
   function famLabel(id) { return SM.FAMILY[id].label; }
 
-  /**
-   * CA HT d'une synthèse : l'encaissé (net des remboursements) × la part HT des ventes lues (mélange des taux
-   * de TVA). Juste même si le détail ne couvre qu'une partie des jours. null si aucune vente détaillée.
-   */
-  function caHt(s) {
-    var v = s.detail.vat, ht = 0, ttc = 0;
-    Object.keys(v).forEach(function (k) { ht += v[k].ht; ttc += v[k].ttc; });
-    if (!ttc) { ht = s.productHt; ttc = s.productTtc; }
-    return ttc ? Math.round(s.ca * ht / ttc) : s.ca === 0 ? 0 : null; // rien d'encaissé : 0 € HT, sans estimation
-  }
-
   /** Catégories de caisse vues sur la période de référence (et rubriques de la carte). */
   function tillCategories(b) {
     var seen = {};
@@ -262,19 +255,160 @@
    */
   function breakEven() {
     var m = G.margins;
-    if (!m || m.fixedPartial || !(m.fixedMonthly > 0) || !G.have) return null;
+    if (!m || !G.have) return null;
     var tot = SM.marginTotals(productRows().rows.filter(function (r) { return r.qty > 0; })), rate = tot.rate;
-    // Un taux mesuré sur trop peu de produits chiffrés donnerait un point mort trompeur.
-    if (!(rate > 0) || tot.coverage < 0.6) return { missingRate: true, coverage: tot.coverage };
+    var targets = SM.breakEvenTargets(m, tot);
+    if (!targets) return null;
+    if (targets[0] == null) return { missingRate: true, coverage: tot.coverage };
     var t = A.today(), first = t.slice(0, 8) + "01", ms = SM.summarize(G.days, first, t);
     // Objectif toujours calculable ; l'avancement est inconnu si le mois a des ventes mais aucun détail lu encore.
-    var target = Math.round(m.fixedMonthly * 100 / rate), done = caHt(ms);
-    if (done == null && !(ms.ca || ms.refunds || ms.tickets)) done = 0;
-    var end = SM.addDays(SM.addDays(first, 32).slice(0, 8) + "01", -1), openLeft = 0;
+    var target = targets[0], done = ms.missingDays ? null : SM.caHt(ms);
+    var end = SM.monthEnd(t.slice(0, 7)), openLeft = 0;
     // Jours d'ouverture restants, sans aujourd'hui : ses ventes sont déjà dans `done`.
     for (var d = SM.addDays(t, 1); d <= end; d = SM.addDays(d, 1)) if (!A.S.content || CM.hoursOn(A.S.content, d)) openLeft++;
     var left = done == null ? null : Math.max(0, target - done);
     return { target: target, done: done, rate: rate, coverage: tot.coverage, left: left, openLeft: openLeft, perDay: left != null && openLeft ? left / openLeft : null };
+  }
+
+  function progressChart(data, targets) {
+    var points = data.points, last = +data.end.slice(8), current = +data.last.slice(8);
+    var peak = Math.max.apply(null, [100, points[points.length - 1].value].concat(targets));
+    var unit = Math.pow(10, Math.floor(Math.log10(peak / 4)));
+    var max = 4 * unit * Math.ceil(peak * 1.05 / (4 * unit));
+    function x(day) { return day * 100 / last; }
+    function y(value) { return 100 - value * 100 / max; }
+    function coordinate(p) { return x(+p.day.slice(8)) + "," + y(p.value); }
+    var chart = svg("svg", { viewBox:"0 0 100 100", preserveAspectRatio:"none", "aria-hidden":"true" });
+    var actual = "0,100 " + points.slice(0, current).map(coordinate).join(" ");
+    chart.append(svg("polygon", { points:actual + " " + x(current) + ",100", fill:"var(--sage-100)" }));
+    var plot = h("div", { class:"profit-plot" }, chart);
+    for (var i = 0; i <= 4; i++) {
+      var value = i * max / 4;
+      chart.append(svg("line", { x1:0, x2:100, y1:y(value), y2:y(value), class:"chart__grid" }));
+      plot.append(h("span", { class:"profit-y", style:"top:" + y(value) + "%" }, euros(value, max < 400 ? 2 : 0)));
+    }
+    [1, 7, 14, 21, last].forEach(function (day) {
+      plot.append(h("span", { class:"profit-x", style:"left:" + x(day) + "%" }, day));
+    });
+    targets.forEach(function (target, index) {
+      if (target == null) return;
+      chart.append(svg("line", { x1:0, x2:100, y1:y(target), y2:y(target), class:"profit-target goal-" + index }));
+    });
+    chart.append(svg("polyline", { points:actual, class:"profit-curve" }));
+    if (data.average != null) chart.append(svg("polyline", { points:points.slice(current - 1).map(coordinate).join(" "), class:"profit-curve forecast" }));
+
+    var readout = h("span", { class:"profit-readout" }), cursor = h("span", { class:"profit-cursor" });
+    plot.append(cursor);
+    function inspect(day) {
+      var p = points[Math.max(1, Math.min(points.length, day)) - 1];
+      var d = +p.day.slice(8);
+      cursor.style.left = x(d) + "%";
+      cursor.style.setProperty("--level", y(p.value) + "%");
+      readout.textContent = (p.projected ? "Projection au " : "Cumul au ") + shortDay(p.day) + " · " + euros(p.value, 2);
+      plot.setAttribute("aria-valuenow", d);
+      plot.setAttribute("aria-valuetext", readout.textContent);
+    }
+    plot.setAttribute("role", "slider");
+    plot.setAttribute("aria-label", "CA HT cumulé par jour");
+    plot.setAttribute("aria-valuemin", 1);
+    plot.setAttribute("aria-valuemax", points.length);
+    plot.tabIndex = 0;
+    function point(e) {
+      var box = plot.getBoundingClientRect();
+      inspect(Math.round(last * (e.clientX - box.left) / box.width));
+    }
+    plot.onpointermove = plot.onpointerdown = point;
+    plot.onpointerleave = function (e) { if (e.pointerType === "mouse") inspect(current); };
+    plot.onkeydown = function (e) {
+      var day = Number(plot.getAttribute("aria-valuenow"));
+      var next = { ArrowLeft:day - 1, ArrowDown:day - 1, ArrowRight:day + 1, ArrowUp:day + 1, Home:1, End:points.length }[e.key];
+      if (next != null) { e.preventDefault(); inspect(next); }
+    };
+    inspect(current);
+    return h("div", null, h("div", { class:"profit-key small" },
+      h("span", null, "CA HT estimé"), data.average != null && h("span", { class:"forecast" }, "Projection"), readout), plot);
+  }
+
+  function monthHistoryStart(month) {
+    var basisStart = SM.addDays(SM.monthEnd(month), 1 - BASIS_DAYS);
+    return month + "-01" < basisStart ? month + "-01" : basisStart;
+  }
+
+  function breakEvenPanel(m, totals) {
+    var today = A.today(), current = today.slice(0, 7), month = G.breakEvenMonth || current;
+    // Les jours déjà synchronisés restent consultables après la première fenêtre SumUp.
+    var start = A.S.content && A.S.content.openingDate || SM.addDays(today, 1 - (G.status && G.status.historyDays || 120));
+    // L’API accepte un intervalle de 800 jours, période de calcul du taux comprise.
+    var earliest = SM.addDays(today, -800);
+    if (start < earliest) start = earliest;
+    var months = SM.monthsOf(start > today ? today : start, today).reverse().filter(function (id) {
+      return monthHistoryStart(id) >= earliest;
+    });
+    if (months.indexOf(month) === -1) month = current;
+    var picker = h("select", { "aria-label":"Mois de rentabilité", "data-fid":"profit-month",
+      onchange:function (e) { G.breakEvenMonth = e.target.value === current ? null : e.target.value; A.render(); } },
+      months.map(function (id) {
+        var label = new Date(id + "-01T12:00Z").toLocaleDateString("fr-FR", { month:"long", year:"numeric", timeZone:"Europe/Paris" });
+        return h("option", { value:id, selected:id === month }, label);
+      }));
+    var card = h("section", { class:"card profit" }, h("div", { class:"margin-heading" }, h("h2", null, "Seuils de rentabilité"), picker));
+    function message(text) { card.append(h("div", { class:"small muted" }, text)); return card; }
+    if (G.statusError || G.error) {
+      message(G.statusError || G.error);
+      card.append(button("Réessayer", async function () {
+        G.error = null;
+        await loadStatus();
+        if (G.status && G.status.configured) await ensureDays(SM.addDays(today, -(BASIS_DAYS + 7)), today);
+        A.render();
+      }));
+      return card;
+    }
+    if (G.status && !G.status.configured) return message("Connectez SumUp dans Ventes pour suivre la rentabilité.");
+    if (!G.have) return message("Chargement des ventes…");
+    if (!G.status.lastRunAt && !G.syncing) return message("Lancez la première synchronisation SumUp dans Ventes.");
+    var end = SM.monthEnd(month), need = monthHistoryStart(month);
+    if (G.have.from > need || G.have.to < today) {
+      if (!G.loading) ensureDays(need, today).then(A.render);
+      return message("Chargement des ventes…");
+    }
+    if (month !== current) {
+      var history = SM.summarize(G.days, SM.addDays(end, 1 - BASIS_DAYS), end);
+      totals = SM.marginTotals(SM.marginRows(history.productList, m).filter(function (r) { return r.qty > 0; }));
+    }
+    var targets = SM.breakEvenTargets(m, totals) || [null, null, null];
+    var data = SM.monthlyProgress(G.days, month, today, targets, function (day) {
+      var c = A.S.content;
+      return !c || (!c.openingDate || day >= c.openingDate) && (c.hours.length ? CM.hoursOn(c, day) : !CM.closureOn(c, day));
+    });
+    if (!data) return message("Historique SumUp incomplet pour ce mois. Vérifiez la synchronisation dans Ventes.");
+    var projected = data.average != null, pending = data.last < end && !projected;
+    card.append(h("div", { class:"profit-summary" },
+      h("div", null, h("span", { class:"stat__label" }, "CA HT au " + shortDay(data.last)), h("div", { class:"stat__value" }, euros(data.actual))),
+      projected && h("div", null, h("span", { class:"stat__label" }, "Prévu au " + shortDay(end)), h("div", { class:"stat__value" }, euros(data.points[data.points.length - 1].value))),
+      projected && h("div", { class:"small muted" }, euros(data.average) + " HT par jour d’ouverture sur les 7 derniers jours complets")),
+      progressChart(data, targets));
+    if (pending) message("Projection indisponible faute de données sur les 7 derniers jours complets.");
+    if (m.fixedPartial || m.fixedProvisional) return message("Seuils suspendus tant que le budget mensuel est incomplet.");
+    if (targets[0] == null) return message(m.fixedMonthly > 0
+      ? "Pour calculer les seuils, il faut une marge positive et des coûts renseignés pour au moins 60 % du CA HT."
+      : "Indiquez les charges fixes, le capital et le salaire dans Réglages pour afficher les seuils.");
+    var labels = ["Sans salaire ni remboursement", "Capital sur 5 ans, sans salaire", "Capital sur 5 ans et salaire de la gérante"];
+    card.append(h("div", { class:"profit-goals" }, labels.map(function (label, i) {
+      var hit = data.crossings[i];
+      var status = hit ? (hit.projected ? "Prévu le " : "Atteint le ") + CM.formatDate(hit.day, today, false)
+        : pending ? "Projection indisponible" : projected ? "Hors d’atteinte à ce rythme" : "Non atteint";
+      if (targets[i] == null) {
+        var missing = targets[1] == null ? "Capital" : "Salaire";
+        if (i === 2 && targets[1] == null && m.managerMonthly == null) missing = "Capital et salaire";
+        status = missing + " à saisir dans Réglages";
+      }
+      return h("div", { class:"profit-goal goal-" + i },
+        h("span", null, label), h("b", null, targets[i] == null ? "—" : euros(targets[i]) + " HT"),
+        h("span", { class:hit && !hit.projected ? "up" : "muted" }, status));
+    })));
+    return message("Taux de marge brute de " + pct(totals.rate, 1) + " sur les 30 jours " +
+      (month === current ? "précédents." : "terminés le " + shortDay(end) + ". Coûts et charges actuels appliqués à ce mois.") +
+      (projected ? " Projection à partir de demain, hors jours de fermeture." : ""));
   }
 
   /* ── Accueil : statistique et « À faire » ───────────── */
@@ -289,7 +423,7 @@
     var out = [{ label: "Ventes aujourd'hui", value: euros(now.ca), hint: hint }];
     var be = breakEven();
     if (be && !be.missingRate && be.done != null) out.push({ label: "Point mort du mois (HT estimé)", value: euros(be.done) + " / " + euros(be.target),
-      hint: be.left ? "Encore " + euros(be.left) + (be.perDay != null ? ", soit " + euros(be.perDay) + " par jour d'ouverture restant après aujourd'hui" : "") : "Atteint : chaque vente de plus est du résultat." });
+      hint: be.left ? "Encore " + euros(be.left) + (be.perDay != null ? ", soit " + euros(be.perDay) + " par jour d'ouverture restant après aujourd'hui" : "") : "Charges fixes couvertes hors salaire de la gérante et remboursement du capital." });
     return out;
   });
 
@@ -391,7 +525,7 @@
     var famRows = SM.familyRows(rows, fams);
     var single = p.from === p.to;
     var typesTotal = Object.keys(s.types).reduce(function (a, k) { return a + s.types[k]; }, 0);
-    var ht = caHt(s), htBefore = caHt(b), hasProducts = ht != null;
+    var ht = SM.caHt(s), htBefore = SM.caHt(b), hasProducts = ht != null;
     var dt = s.detail, perTicket = dt.sales ? dt.items / dt.sales : null, perTicketBefore = b.detail.sales ? b.detail.items / b.detail.sales : null;
 
     return [
@@ -512,15 +646,32 @@
       } }, label);
   }
 
-  function marginSettings(m) {
-    return h("div", { class:"card margin-settings" },
-      h("label", null, m.fixedProvisional ? "Budget provisoire / mois (€)" : "Charges fixes HT / mois (€)",
-        h("input", { inputmode:"decimal", value:m.fixedMonthly == null ? "" : String(m.fixedMonthly).replace(".", ","),
-          "aria-label":m.fixedProvisional ? "Budget mensuel provisoire en euros" : "Charges fixes mensuelles HT en euros",
-          oninput:function (e) {
+  function fixedStat(m, totals) {
+    var targets = SM.breakEvenTargets(m, totals);
+    var stat = statBox("Charges fixes / mois", m.fixedMonthly == null || !Number.isFinite(Number(m.fixedMonthly)) ? "—" : eur2(Number(m.fixedMonthly)) + (m.fixedProvisional ? "" : " HT"),
+          m.fixedProvisional ? "Budget provisoire" : m.fixedPartial ? "Point mort suspendu" :
+            targets && targets[0] != null ? "Point mort · " + euros(targets[0]) + " HT" : targets ? "Marge positive et couverture ≥ 60 %" : null);
+    stat.classList.add("fixed-stat");
+    return stat;
+  }
+
+  function marginSettings(m, totals) {
+    function amount(key, label) {
+      return h("label", null, label,
+        h("input", { inputmode:"decimal", value:m[key] == null ? "" : String(m[key]).replace(".", ","),
+          "aria-label":key === "fixedMonthly" ? (m.fixedProvisional ? "Budget mensuel provisoire en euros" : "Charges fixes mensuelles HT en euros") : label,
+          "data-fid":"margin-" + key, oninput:function (e) {
             var v = e.target.value.replace(/\s/g, "").replace(",", ".");
-            m.fixedMonthly = v === "" ? null : v; edited(false);
-          }, onchange:function () { A.render(); } })),
+            m[key] = v === "" ? null : v; edited(false);
+            document.querySelector(".fixed-stat").replaceWith(fixedStat(m, totals));
+            document.querySelector(".profit").replaceWith(breakEvenPanel(m, totals));
+          } }));
+    }
+    return h("div", { class:"card margin-settings" },
+      h("div", { class:"small muted" }, "Saisissez les charges fixes hors salaire de la gérante et hors remboursement du capital. Le capital est réparti sur 60 mois, sans intérêts. Pour le salaire, indiquez le coût total pour le café, cotisations comprises."),
+      amount("fixedMonthly", m.fixedProvisional ? "Budget provisoire / mois (€)" : "Charges fixes HT / mois (€)"),
+      amount("capital", "Capital total à rembourser (€)"),
+      amount("managerMonthly", "Salaire chargé de la gérante / mois (€)"),
       h("label", null, "TVA par défaut (%)",
         h("input", { type:"number", min:0, max:30, step:0.1, value:m.vat, "aria-label":"TVA par défaut en %",
           oninput:function (e) { m.vat = Number(e.target.value); edited(false); } })),
@@ -595,7 +746,7 @@
     if (guard) return guard;
     var m = G.margins, pr = productRows(), rows = pr.rows;
     var sold = rows.filter(function (r) { return r.qty > 0; }), totals = SM.marginTotals(sold);
-    var famRows = SM.familyRows(sold, m.families), cats = tillCategories(pr.basis), be = breakEven();
+    var famRows = SM.familyRows(sold, m.families), cats = tillCategories(pr.basis);
     var ings = {}; m.ingredients.forEach(function (i) { ings[i.id] = i; });
 
     function entry(key, name) { return m.products[key] || (m.products[key] = { name: name, cost: null, recipe: [] }); }
@@ -603,17 +754,16 @@
     return [
       head(title, sub, panelButton("settings", "Réglages")),
       saveBar(),
-      G.panels.settings && marginSettings(m),
+      G.panels.settings && marginSettings(m, totals),
       h("div", { class:"stats margin-stats" },
         statBox("Marge brute HT", totals.rate == null ? "—" : euros(totals.margin),
           totals.rate == null ? null : pct(totals.rate) + " du CA couvert"),
         statBox("Coûts variables HT", totals.coveredHt ? euros(totals.coveredHt - totals.margin) : "—",
           totals.coveredHt ? panelButton("usage", "Consommation") : null),
-        statBox("Charges fixes / mois", m.fixedMonthly == null || !Number.isFinite(Number(m.fixedMonthly)) ? "—" : eur2(Number(m.fixedMonthly)) + (m.fixedProvisional ? "" : " HT"),
-          m.fixedProvisional ? "Budget provisoire" : m.fixedPartial ? "Point mort suspendu" :
-            be && !be.missingRate ? "Point mort · " + euros(be.target) + " HT" : be ? "Couverture requise · 60 %" : null),
+        fixedStat(m, totals),
         statBox("CA couvert", totals.ht ? pct(totals.coverage) : "—", totals.missing ? A.plural(totals.missing, "coût manquant", "coûts manquants") : totals.ht ? "Coûts complets" : null)),
       G.panels.usage && materialUsage(m,sold,totals),
+      breakEvenPanel(m, totals),
       pastries(m,rows),
       h("div", { class:"card" },
         h("div", { class:"margin-heading" }, h("h2", null, "Marges par famille"), panelButton("categories", "Catégories")),

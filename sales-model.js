@@ -22,6 +22,9 @@
   function addDays(iso, n) { return new Date(toUTC(iso) + n * 864e5).toISOString().slice(0, 10); }
   function daysBetween(a, b) { return Math.round((toUTC(b) - toUTC(a)) / 864e5); }
   function weekday(iso) { return (new Date(toUTC(iso)).getUTCDay() + 6) % 7; }
+  function monthEnd(month) {
+    return addDays(addDays(month + "-01", 32).slice(0, 8) + "01", -1);
+  }
   function monthsOf(from, to) {
     var out = [], m = from.slice(0, 7);
     while (m <= to.slice(0, 7)) {
@@ -159,6 +162,18 @@
     s.productTtc = 0; s.productHt = 0; s.customTtc = 0;
     s.productList.forEach(function (p) { s.productTtc += p.ttc; s.productHt += p.ht; if (p.cat === "Montant libre") s.customTtc += p.ttc; });
     return s;
+  }
+
+  /**
+   * CA HT d'une synthèse : l'encaissé (net des remboursements) × la part HT des ventes lues (mélange des taux
+   * de TVA). Juste même si le détail ne couvre qu'une partie des jours. null si aucune vente détaillée.
+   */
+  function caHt(s, amount) {
+    var v = s.detail.vat, ht = 0, ttc = 0;
+    Object.keys(v).forEach(function (k) { ht += v[k].ht; ttc += v[k].ttc; });
+    if (!ttc) { ht = s.productHt; ttc = s.productTtc; }
+    if (amount == null) amount = s.ca;
+    return ttc ? Math.round(amount * ht / ttc) : amount === 0 ? 0 : null; // rien d'encaissé : 0 € HT, sans estimation
   }
 
   /** Période précédente de même longueur. */
@@ -308,12 +323,64 @@
   function attach(detail, families, a, b) { return salesWithAll(detail, families, [a, b]); }
   function salesWith(detail, families, fam) { return salesWithAll(detail, families, [fam]); }
 
+  // Le budget de base exclut le salaire de la gérante et le remboursement du capital.
+  function budgetAmount(value) {
+    if (value == null || value === "") return null;
+    var n = Number(String(value).replace(",", "."));
+    return n >= 0 && n < 1e7 ? Math.round(n * 100) / 100 : null;
+  }
+
+  /** Trois objectifs mensuels de CA HT en centimes. Une hypothèse absente suspend les seuils qui en dépendent. */
+  function breakEvenTargets(m, totals) {
+    var fixed = budgetAmount(m.fixedMonthly), capital = budgetAmount(m.capital), salary = budgetAmount(m.managerMonthly);
+    if (m.fixedPartial || m.fixedProvisional || !(fixed > 0)) return null;
+    if (!(totals.rate > 0 && totals.coverage >= 0.6)) return [null, null, null];
+    function target(amount) { return Math.round(amount * 100 / totals.rate); }
+    return [target(fixed), capital == null ? null : target(fixed + capital / 60),
+      capital == null || salary == null ? null : target(fixed + capital / 60 + salary)];
+  }
+
+  /** Cumul du mois au même taux de TVA moyen que Ventes. Projection dès demain, sans recompter aujourd’hui. */
+  function monthlyProgress(days, month, today, targets, isOpen) {
+    var first = month + "-01", end = monthEnd(month);
+    var last = end < today ? end : today, sales = summarize(days, first, last);
+    if (sales.missingDays || caHt(sales) == null) return null;
+    var sum = 0, average = null;
+    var points = sales.byDay.map(function (d) {
+      sum += d.ca;
+      return { day: d.day, value: caHt(sales, sum), projected: false };
+    });
+    var actual = caHt(sales);
+    if (today < end) {
+      var week = summarize(days, addDays(today, -7), addDays(today, -1));
+      var count = week.byDay.filter(function (d) { return d.tickets || isOpen(d.day); }).length;
+      var ht = caHt(week);
+      if (!week.missingDays && count && ht != null) {
+        average = ht / count;
+        var openDays = 0;
+        for (var day = addDays(today, 1); day <= end; day = addDays(day, 1)) {
+          if (isOpen(day)) openDays++;
+          points.push({ day: day, value: actual + Math.round(average * openDays), projected: true });
+        }
+      }
+    }
+    var crossings = (targets || []).map(function (target) {
+      return target == null ? null : points.find(function (p) { return p.value >= target; }) || null;
+    });
+    return { points: points, crossings: crossings, actual: actual, average: average, last: last, end: end };
+  }
+
   /** Contrôle et normalise marges.json. */
   function validateMargins(input) {
     var errors = [], m = input && typeof input === "object" ? input : {};
     var vat = Number(m.vat);
-    var fixed = m.fixedMonthly === "" || m.fixedMonthly == null ? null : Number(String(m.fixedMonthly).replace(",", "."));
-    if (fixed != null && !(fixed >= 0 && fixed < 1e7)) { errors.push("Charges fixes mensuelles invalides"); fixed = null; }
+    function amount(key, label) {
+      var value = budgetAmount(m[key]);
+      if (value == null && m[key] != null && m[key] !== "") errors.push(label + " · montant invalide");
+      return value;
+    }
+    var fixed = amount("fixedMonthly", "Charges fixes mensuelles");
+    var capital = amount("capital", "Capital à rembourser"), salary = amount("managerMonthly", "Coût mensuel de la gérante");
     var families = {};
     Object.keys(m.families && typeof m.families === "object" ? m.families : {}).slice(0, 100).forEach(function (c) {
       if (FAMILY[m.families[c]]) families[String(c).slice(0, 80)] = m.families[c];
@@ -363,7 +430,9 @@
         else if (portions > 1) products[key].portions = portions;
       }
     });
-    var margins = { vat: vat, fixedMonthly: fixed != null ? Math.round(fixed * 100) / 100 : null, families: families, ingredients: ingredients, products: products };
+    var margins = { vat: vat, fixedMonthly: fixed, families: families, ingredients: ingredients, products: products };
+    if (capital != null) margins.capital = capital;
+    if (salary != null) margins.managerMonthly = salary;
     if (m.pastryMix != null) {
       if (Number.isInteger(m.pastryMix) && m.pastryMix >= 0 && m.pastryMix <= 100) margins.pastryMix = m.pastryMix;
       else errors.push("Part de cookies entre 0 et 100 % attendue");
@@ -374,10 +443,11 @@
   }
 
   return {
-    parisSlot: parisSlot, addDays: addDays, daysBetween: daysBetween, weekday: weekday, monthsOf: monthsOf,
+    parisSlot: parisSlot, addDays: addDays, daysBetween: daysBetween, weekday: weekday, monthsOf: monthsOf, monthEnd: monthEnd,
     productKey: productKey, cents: cents, emptyDay: emptyDay, paymentDays: paymentDays, addItems: addItems,
     emptyDetail: emptyDetail, addSale: addSale, mergeDetail: mergeDetail, NO_CAT: NO_CAT,
     FAMILIES: FAMILIES, FAMILY: FAMILY, guessFamily: guessFamily, familyOf: familyOf, familyRows: familyRows, attach: attach, salesWith: salesWith,
+    caHt: caHt, breakEvenTargets: breakEvenTargets, monthlyProgress: monthlyProgress,
     summarize: summarize, previous: previous, delta: delta, UNITS: UNITS, unitPrice: unitPrice, costOf: costOf,
     recipeParts: recipeParts, marginRows: marginRows, marginTotals: marginTotals, foodCostLevel: foodCostLevel, validateMargins: validateMargins
   };

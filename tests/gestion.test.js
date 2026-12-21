@@ -243,3 +243,77 @@ test("Le point mort reste suspendu quand une provision est à confirmer", () => 
   assert.equal(margins.fixedPartial,true);
   assert.equal(margins.fixedProvisional,true);
 });
+
+test("Seuils de CA HT avec capital sur 60 mois et salaire chargé", () => {
+  const input = { vat:10, fixedMonthly:"3000", capital:"60000", managerMonthly:"2000,50" };
+  const {ok, margins} = S.validateMargins(input);
+  assert.ok(ok);
+  assert.deepEqual(S.validateMargins(margins).margins, margins);
+  const totals = { rate:0.8, coverage:0.6 };
+  const targets = m => S.breakEvenTargets(m, totals);
+  assert.deepEqual(targets(margins), [375000, 500000, 750063]);
+  assert.deepEqual(targets({fixedMonthly:3000}), [375000, null, null]);
+  assert.deepEqual(targets({...margins, managerMonthly:null}), [375000, 500000, null]);
+  assert.equal(targets({...margins, fixedPartial:true}), null);
+  assert.equal(targets({...margins, fixedProvisional:true}), null);
+  assert.equal(targets({...margins, fixedMonthly:null}), null);
+  for (const change of [{rate:0}, {rate:-0.1}, {coverage:0.599}]) {
+    assert.deepEqual(S.breakEvenTargets(margins, {...totals, ...change}), [null,null,null]);
+  }
+  for (const key of ["capital","managerMonthly"]) {
+    for (const invalid of [-1, "abc", 1e7, Infinity]) assert.equal(S.validateMargins({...input,[key]:invalid}).ok, false);
+  }
+});
+
+function daysOfSales(from, to) {
+  const days = {};
+  for (let d=from; d<=to; d=S.addDays(d,1)) {
+    days[d] = {...S.emptyDay(), ca:11000, tickets:1, products:{cafe:{name:"Café", qty:25, ttc:11000, ht:10000}}};
+  }
+  return days;
+}
+
+test("Cumul mensuel net et projection sur sept jours complets à cheval sur deux années", () => {
+  const days = daysOfSales("2026-12-25", "2027-01-02");
+  days["2026-12-25"].ca = 99000; // huit jours avant, hors moyenne
+  days["2026-12-27"] = S.emptyDay();
+  days["2027-01-02"].ca = 5500; // journée en cours, hors moyenne
+  days["2027-01-02"].refunds = 5500;
+  const open = day => day !== "2026-12-27" && day !== "2027-01-03";
+  const result = S.monthlyProgress(days, "2027-01", "2027-01-02", [15000,25000,999999], open);
+  assert.equal(result.average, 10000);
+  assert.equal(result.actual, 15000);
+  assert.equal(result.points.length, 31);
+  assert.equal(result.points[2].value, result.actual);
+  assert.deepEqual(result.crossings, [
+    {day:"2027-01-02",value:15000,projected:false},
+    {day:"2027-01-04",value:25000,projected:true},
+    null
+  ]);
+});
+
+test("Mois clos, année bissextile et jours manquants", () => {
+  const days = daysOfSales("2024-02-01","2024-02-29");
+  const calculate = today => S.monthlyProgress(days, "2024-02", today, [10000,290000,300000], () => true);
+  const closed = calculate("2024-03-05");
+  assert.equal(closed.average, null);
+  assert.equal(closed.points.length, 29);
+  assert.deepEqual(closed.crossings.map(p => p?.day ?? null), ["2024-02-01","2024-02-29",null]);
+  assert.deepEqual(calculate("2024-02-29"), closed);
+  const early = calculate("2024-02-02");
+  assert.equal(early.average, null);
+  assert.equal(early.points.length, 2);
+  delete days["2024-02-03"];
+  assert.equal(calculate("2024-03-05"), null);
+  delete days["2024-02-01"].products;
+  assert.equal(calculate("2024-02-01"), null);
+});
+
+test("Une semaine sans vente ne crée aucune date fictive de rentabilité", () => {
+  const days = daysOfSales("2026-12-01", "2026-12-08");
+  for (const day in days) days[day] = S.emptyDay();
+  const result = S.monthlyProgress(days, "2026-12", "2026-12-08", [1,null,null], () => true);
+  assert.equal(result.average,0);
+  assert.equal(result.points.at(-1).value,0);
+  assert.deepEqual(result.crossings,[null,null,null]);
+});
